@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="paper">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Perpus Impi — Ruang Baca Digital Pribadi</title>
+  <meta name="description" content="Perpus Impi adalah ruang baca buku digital pribadi dengan nuansa hangat nyaman di mata, mendukung file EPUB/PDF lokal offline, katalog buku gratis, dan akses cepat 7 layanan buku digital tanpa login." />
+  <meta name="theme-color" content="#FAF6EE" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Perpus Impi" />
+  <link rel="icon" type="image/svg+xml" href="./public/favicon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./public/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./public/icon-180.png" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <script>
+    // Terapkan tema tersimpan sebelum render pertama agar tidak berkedip
+    (function () {
+      try {
+        var raw = localStorage.getItem('perpus_impi_prefs_v1');
+        if (raw) {
+          var p = JSON.parse(raw);
+          if (p && p.theme) document.documentElement.setAttribute('data-theme', p.theme);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="./styles/main.css" />
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <!-- Top Header Navigation -->
+    <header class="topbar" id="main-topbar">
+      <div class="topbar-inner">
+        <a href="#rak" class="brand" id="brand-home" aria-label="Perpus Impi Beranda">
+          <img src="./public/icon-192.png" alt="" class="brand-mark" width="34" height="34" />
+          <div class="brand-text">
+            <span class="brand-name">Perpus Impi</span>
+            <span class="brand-sub">Ruang Baca Pribadi</span>
+          </div>
+        </a>
+
+        <nav class="primary-nav" aria-label="Navigasi utama">
+          <button class="nav-btn is-active" data-nav="library" id="nav-library">Rak Buku</button>
+          <button class="nav-btn" data-nav="explore" id="nav-explore">Jelajah</button>
+          <button class="nav-btn" data-nav="hub" id="nav-hub">Hub Layanan</button>
+          <button class="nav-btn" data-nav="journal" id="nav-journal">Catatan</button>
+        </nav>
+
+        <div class="topbar-actions">
+          <div class="theme-dots" role="group" aria-label="Pilih suasana warna hangat">
+            <button class="theme-dot" data-set-theme="paper" id="theme-btn-paper" title="Kertas Hangat" aria-label="Kertas Hangat"></button>
+            <button class="theme-dot" data-set-theme="sepia" id="theme-btn-sepia" title="Sepia Senja" aria-label="Sepia Senja"></button>
+            <button class="theme-dot" data-set-theme="night" id="theme-btn-night" title="Malam Teduh" aria-label="Malam Teduh"></button>
+          </div>
+          <button class="btn btn-secondary btn-sm is-hidden" id="btn-install-pwa" title="Pasang Perpus Impi sebagai Aplikasi">
+            <span id="icon-install-pwa"></span>
+            <span class="hide-xs">Pasang</span>
+          </button>
+          <button class="btn btn-primary btn-sm" id="btn-top-upload">
+            <span id="icon-top-upload"></span>
+            <span class="hide-xs">Unggah</span>
+          </button>
+          <button class="btn btn-ghost btn-icon" id="btn-open-settings" title="Pengaturan & Cadangan" aria-label="Pengaturan dan Cadangan">
+            <span id="icon-settings"></span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main View Mount -->
+    <main id="main-content" class="main-content" tabindex="-1"></main>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="mobile-nav" aria-label="Navigasi cepat">
+      <button class="mobile-nav-btn is-active" data-nav="library" id="mnav-library">
+        <span class="mnav-icon" data-icon="shelf"></span>
+        <span>Rak</span>
+      </button>
+      <button class="mobile-nav-btn" data-nav="explore" id="mnav-explore">
+        <span class="mnav-icon" data-icon="compass"></span>
+        <span>Jelajah</span>
+      </button>
+      <button class="mobile-nav-btn" data-nav="hub" id="mnav-hub">
+        <span class="mnav-icon" data-icon="layers"></span>
+        <span>Layanan</span>
+      </button>
+      <button class="mobile-nav-btn" data-nav="journal" id="mnav-journal">
+        <span class="mnav-icon" data-icon="feather"></span>
+        <span>Catatan</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Immersive Full-Screen Reader Mount -->
+  <section id="reader-overlay" class="reader-overlay is-hidden" aria-label="Ruang Membaca"></section>
+
+  <!-- Modal Container -->
+  <div id="modal-root" class="modal-backdrop is-hidden" role="dialog" aria-modal="true"></div>
+
+  <!-- Global Drag & Drop Curtain -->
+  <div id="drop-curtain" class="drop-curtain is-hidden" aria-hidden="true">
+    <div class="drop-curtain-card">
+      <p class="drop-curtain-title">Lepaskan berkas untuk menambah ke Perpus Impi</p>
+      <p class="drop-curtain-sub">Mendukung format .epub, .pdf, .txt, .md, dan .html — tersimpan langsung di perangkat ini.</p>
+    </div>
+  </div>
+
+  <!-- Hidden File Inputs -->
+  <input type="file" id="hidden-book-input" accept=".epub,.pdf,.txt,.md,.markdown,.html,.htm" multiple hidden />
+  <input type="file" id="hidden-folder-input" webkitdirectory directory multiple hidden />
+  <input type="file" id="hidden-backup-input" accept=".json,application/json" hidden />
+
+  <!-- Toast Container -->
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>

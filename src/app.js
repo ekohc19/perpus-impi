@@ -1,0 +1,1213 @@
+// Pengendali utama aplikasi Perpus Impi — Ruang Baca Digital Pribadi Tanpa Login
+// Termasuk Smart Store Launcher (deteksi kembali dari toko) & Pindai Folder Otomatis (Watch Folder).
+
+import {
+  initLibrary,
+  getAllBooks,
+  saveBook,
+  deleteBook,
+  getHighlights,
+  saveHighlight,
+  deleteHighlight,
+  loadPrefs,
+  savePrefs,
+  exportBackupJSON,
+  importBackupJSON,
+} from './lib/db.js';
+import { importLocalFile } from './lib/fileImporter.js';
+import {
+  getSavedFolderHandle,
+  connectWatchFolder,
+  disconnectWatchFolder,
+  collectNewFilesFromHandle,
+  filterNewFilesFromList,
+  fileSignature,
+} from './lib/folderWatcher.js';
+import { fetchWikisourceFullBook, importGutenbergBook } from './lib/catalogApi.js';
+import { PAID_SERVICES, getServiceById } from './data/providers.js';
+import { ICONS, escapeHtml } from './ui/icons.js';
+import { renderLibraryView } from './ui/libraryView.js';
+import { renderExploreView } from './ui/exploreView.js';
+import { renderHubView } from './ui/hubView.js';
+import { renderJournalView } from './ui/journalView.js';
+import { ReaderController } from './ui/readerView.js';
+
+const state = {
+  view: 'library', // 'library' | 'explore' | 'hub' | 'journal'
+  prefs: loadPrefs(),
+  books: [],
+  highlights: [],
+  libraryFilter: 'all',
+  libraryQuery: '',
+  launcherQuery: '',
+  exploreSource: 'all',
+  exploreQuery: '',
+  exploreResults: [],
+  exploreLoading: false,
+  exploreError: '',
+  hubQuery: '',
+  journalQuery: '',
+  pendingStoreVisit: null, // { serviceId, serviceName, serviceShortName, queryTitle, targetUrl, launchedAt, notifiedReturn }
+  watchFolderHandle: null,
+  watchFolderConnected: false,
+  isScanningFolder: false,
+};
+
+const mainEl = document.getElementById('main-content');
+const readerOverlayEl = document.getElementById('reader-overlay');
+const modalRootEl = document.getElementById('modal-root');
+const dropCurtainEl = document.getElementById('drop-curtain');
+const bookFileInput = document.getElementById('hidden-book-input');
+const folderFileInput = document.getElementById('hidden-folder-input');
+const backupFileInput = document.getElementById('hidden-backup-input');
+const toastRootEl = document.getElementById('toast-root');
+
+function showToast(message) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = message;
+  toastRootEl.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transition = 'opacity 220ms ease';
+    setTimeout(() => el.remove(), 240);
+  }, 3200);
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', theme === 'night' ? '#1E1A17' : theme === 'sepia' ? '#F2E7D0' : '#FAF6EE');
+  }
+  document.querySelectorAll('[data-set-theme]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.setTheme === theme);
+  });
+}
+
+function updatePrefs(partial) {
+  state.prefs = savePrefs(partial);
+  if (partial.theme) applyTheme(partial.theme);
+}
+
+const reader = new ReaderController(readerOverlayEl, {
+  getPrefs: () => state.prefs,
+  updatePrefs,
+  onBookUpdated: (updated) => {
+    const idx = state.books.findIndex((b) => b.id === updated.id);
+    if (idx !== -1) state.books[idx] = updated;
+    else state.books.unshift(updated);
+  },
+  onClose: async () => {
+    await refreshData();
+    renderCurrentView();
+  },
+  showToast,
+});
+
+async function refreshData() {
+  const [books, highlights] = await Promise.all([getAllBooks(), getHighlights()]);
+  state.books = books;
+  state.highlights = highlights;
+}
+
+function setActiveNav(view) {
+  state.view = view;
+  document.querySelectorAll('[data-nav]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.nav === view);
+  });
+  renderCurrentView();
+  window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
+// ============================================================================
+// Smart Store Launcher & Return-from-Store Flow
+// ============================================================================
+function launchStore(serviceId, queryTitle = '', mode = 'search', customUrl = '') {
+  const svc = getServiceById(serviceId);
+  if (!svc) return;
+  const trimmed = (queryTitle || '').trim();
+  const targetUrl =
+    customUrl ||
+    (mode === 'library'
+      ? svc.libraryUrl
+      : trimmed
+        ? svc.searchUrl(trimmed)
+        : svc.homeUrl);
+
+  state.pendingStoreVisit = {
+    serviceId: svc.id,
+    serviceName: svc.name,
+    serviceShortName: svc.shortName,
+    queryTitle: trimmed,
+    targetUrl,
+    launchedAt: Date.now(),
+    notifiedReturn: false,
+  };
+
+  window.open(targetUrl, '_blank', 'noopener,noreferrer');
+  showToast(`Membuka ${svc.name}. Saat kembali ke Perpus Impi, kartu pencatatan otomatis sudah siap.`);
+  renderCurrentView();
+}
+
+async function confirmStoreReturn(kind, { title, author, priceNote }) {
+  const visit = state.pendingStoreVisit;
+  if (!visit || !title) return;
+  const svc = getServiceById(visit.serviceId);
+  const isBorrow = visit.serviceId === 'ipusnas';
+  const ownership = kind === 'wishlist' ? 'wishlist' : (isBorrow ? 'borrowed' : 'purchased');
+  const shelf = kind === 'wishlist' ? 'want' : 'reading';
+  const now = new Date().toISOString();
+
+  const book = {
+    id: `ext-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title,
+    author: author || `Koleksi ${svc ? svc.shortName : 'Eksternal'}`,
+    language: 'id',
+    format: 'external',
+    sourceType: 'paid-hub',
+    sourceLabel: svc ? svc.name : 'Layanan Berbayar',
+    serviceId: visit.serviceId,
+    ownership,
+    priceNote: priceNote || '',
+    externalUrl: svc ? svc.searchUrl(title) : visit.targetUrl,
+    shelf,
+    coverUrl: '',
+    description:
+      ownership === 'wishlist'
+        ? `Disimpan ke Wishlist untuk dibeli di ${svc ? svc.name : 'layanan digital'}.`
+        : ownership === 'borrowed'
+          ? `Dipinjam melalui ${svc ? svc.name : 'perpustakaan digital'}${priceNote ? ` (${priceNote})` : ''}.`
+          : `Sudah dibeli di ${svc ? svc.name : 'toko digital'}${priceNote ? ` (${priceNote})` : ''}.`,
+    progress: { chapterIndex: 0, scrollRatio: 0, percent: 0 },
+    addedAt: now,
+    lastReadAt: now,
+  };
+
+  await saveBook(book);
+  state.pendingStoreVisit = null;
+  state.launcherQuery = '';
+  await refreshData();
+  setActiveNav('library');
+  showToast(
+    ownership === 'wishlist'
+      ? `"${title}" disimpan ke Wishlist (${svc?.shortName || 'Layanan'}).`
+      : `"${title}" masuk Rak Buku (${ownership === 'borrowed' ? 'Dipinjam' : 'Dibeli'} di ${svc?.shortName || 'Layanan'})!`
+  );
+}
+
+function dismissStoreReturn() {
+  state.pendingStoreVisit = null;
+  renderCurrentView();
+}
+
+// ============================================================================
+// Watch Folder Otomatis (File System Access API + webkitdirectory Fallback)
+// ============================================================================
+async function handleConnectWatchFolder() {
+  const result = await connectWatchFolder();
+  if (result.aborted) return;
+
+  if (result.fallback) {
+    // Fallback mulus ke pemilih folder bawaan browser (tetap menyaring duplikat!)
+    showToast('Pilih folder buku (.epub/.pdf) — file baru akan otomatis masuk tanpa duplikat.');
+    folderFileInput.click();
+    return;
+  }
+
+  state.watchFolderHandle = result.handle;
+  state.watchFolderConnected = true;
+  updatePrefs({ watchFolderName: result.handle.name || 'Folder Buku' });
+  renderCurrentView();
+  await scanWatchFolder(true);
+}
+
+async function handleDisconnectWatchFolder() {
+  await disconnectWatchFolder();
+  state.watchFolderHandle = null;
+  state.watchFolderConnected = false;
+  updatePrefs({ watchFolderName: '' });
+  renderCurrentView();
+  showToast('Koneksi folder pantauan diputuskan.');
+}
+
+async function importDeduplicatedBatch(newFileItems, sourceLabel = 'Folder Buku', silentIfEmpty = false) {
+  if (!newFileItems || newFileItems.length === 0) {
+    if (!silentIfEmpty) showToast(`${sourceLabel} sudah sinkron — belum ada file buku baru.`);
+    return 0;
+  }
+
+  const nextSigs = [...(state.prefs.importedSignatures || [])];
+  let importedCount = 0;
+  let lastBook = null;
+
+  for (const { file, sig } of newFileItems) {
+    try {
+      const { book, binaryBlob } = await importLocalFile(file);
+      await saveBook(book, binaryBlob);
+      nextSigs.push(sig);
+      importedCount++;
+      lastBook = book;
+    } catch {
+      // lewati file rusak / tak didukung
+    }
+  }
+
+  if (importedCount > 0) {
+    updatePrefs({ importedSignatures: nextSigs.slice(-500) });
+    await refreshData();
+    renderCurrentView();
+    showToast(
+      importedCount === 1 && lastBook
+        ? `Otomatis masuk dari ${sourceLabel}: "${lastBook.title}"!`
+        : `${importedCount} buku baru otomatis masuk dari ${sourceLabel}!`
+    );
+  }
+  return importedCount;
+}
+
+async function scanWatchFolder(allowPromptPermission = false, silentIfEmpty = false) {
+  if (!state.watchFolderHandle || state.isScanningFolder) return;
+  state.isScanningFolder = true;
+  if (!silentIfEmpty) renderCurrentView();
+
+  try {
+    const res = await collectNewFilesFromHandle(
+      state.watchFolderHandle,
+      state.prefs.importedSignatures || [],
+      allowPromptPermission
+    );
+    if (res.permissionNeeded) {
+      if (!silentIfEmpty) showToast('Izinkan akses baca folder untuk memindai buku baru.');
+      return;
+    }
+    const name = state.watchFolderHandle.name || state.prefs.watchFolderName || 'Folder Buku';
+    await importDeduplicatedBatch(res.files, `folder "${name}"`, silentIfEmpty);
+  } catch {
+    if (!silentIfEmpty) showToast('Tidak dapat memindai folder. Coba hubungkan ulang folder bukumu.');
+  } finally {
+    state.isScanningFolder = false;
+    renderCurrentView();
+  }
+}
+
+// Deteksi otomatis saat pengguna kembali ke tab Perpus Impi
+async function onUserReturnToApp() {
+  if (document.visibilityState === 'hidden') return;
+
+  if (state.pendingStoreVisit && !state.pendingStoreVisit.notifiedReturn) {
+    const elapsed = Date.now() - state.pendingStoreVisit.launchedAt;
+    if (elapsed >= 1200) {
+      state.pendingStoreVisit.notifiedReturn = true;
+      showToast(`Kembali dari ${state.pendingStoreVisit.serviceName} — konfirmasi bukunya di kartu atas jika sudah dibeli.`);
+      if (state.view !== 'library' && state.view !== 'hub') {
+        setActiveNav('library');
+      } else {
+        renderCurrentView();
+      }
+      setTimeout(() => {
+        document.getElementById('ret-title')?.focus();
+      }, 120);
+    }
+  }
+
+  // Pindai folder DRM-free secara senyap jika folder pantauan sudah terhubung
+  if (state.watchFolderConnected && state.watchFolderHandle) {
+    await scanWatchFolder(false, true);
+  }
+}
+
+document.addEventListener('visibilitychange', onUserReturnToApp);
+window.addEventListener('focus', onUserReturnToApp);
+
+// ============================================================================
+// Render Active View
+// ============================================================================
+const sharedLauncherHandlers = {
+  onLaunchStore: (serviceId, queryTitle, mode = 'search') => launchStore(serviceId, queryTitle, mode),
+  onConfirmStoreReturn: (kind, fields) => confirmStoreReturn(kind, fields),
+  onDismissStoreReturn: () => dismissStoreReturn(),
+  onConnectWatchFolder: () => handleConnectWatchFolder(),
+  onScanWatchFolder: () => scanWatchFolder(true, false),
+  onDisconnectWatchFolder: () => handleDisconnectWatchFolder(),
+  onScanOrConnectFolder: () => {
+    if (state.watchFolderConnected && state.watchFolderHandle) scanWatchFolder(true, false);
+    else handleConnectWatchFolder();
+  },
+};
+
+function renderCurrentView() {
+  if (state.view === 'library') {
+    renderLibraryView(mainEl, state, {
+      ...sharedLauncherHandlers,
+      onLauncherQueryChange: (q) => {
+        state.launcherQuery = q;
+      },
+      onFilterChange: (filter) => {
+        state.libraryFilter = filter;
+        renderCurrentView();
+      },
+      onQueryChange: (q) => {
+        state.libraryQuery = q;
+        renderCurrentView();
+        const input = mainEl.querySelector('#library-search-input');
+        if (input) {
+          input.focus();
+          input.setSelectionRange(q.length, q.length);
+        }
+      },
+      onOpenBook: (bookId) => openBookById(bookId),
+      onManageBook: (bookId) => openBookManageModal(bookId),
+      onTriggerUpload: () => bookFileInput.click(),
+      onNavigate: (v) => setActiveNav(v),
+      onAddExternalBook: () => openExternalBookModal('gramedia'),
+    });
+    return;
+  }
+
+  if (state.view === 'explore') {
+    renderExploreView(mainEl, state, {
+      onSourceChange: (src) => {
+        state.exploreSource = src;
+        if (!state.exploreQuery) renderCurrentView();
+      },
+      onSearchStart: (query) => {
+        state.exploreQuery = query;
+        state.exploreLoading = true;
+        state.exploreError = '';
+        renderCurrentView();
+      },
+      onSearchDone: (results, errorMsg) => {
+        state.exploreLoading = false;
+        state.exploreResults = results;
+        state.exploreError = errorMsg;
+        renderCurrentView();
+      },
+      onResetSearch: () => {
+        state.exploreQuery = '';
+        state.exploreResults = [];
+        state.exploreError = '';
+        state.exploreLoading = false;
+        renderCurrentView();
+      },
+      onImportWikisource: async (item, btn) => {
+        const orig = btn.innerHTML;
+        btn.disabled = true;
+        btn.textContent = 'Mengambil naskah...';
+        try {
+          const book = await fetchWikisourceFullBook(item.wikiTitle || item.title);
+          await saveBook(book);
+          await refreshData();
+          showToast(`"${book.title}" ditambahkan ke Rak Buku.`);
+          reader.open(book);
+        } catch (err) {
+          showToast(err.message || 'Gagal mengimpor naskah Wikisource.');
+          if (item.readUrl) window.open(item.readUrl, '_blank', 'noopener,noreferrer');
+        } finally {
+          btn.disabled = false;
+          btn.innerHTML = orig;
+        }
+      },
+      onImportGutenberg: async (item, btn) => {
+        const orig = btn.innerHTML;
+        btn.disabled = true;
+        btn.textContent = 'Mengunduh buku...';
+        try {
+          const book = await importGutenbergBook(item);
+          await saveBook(book);
+          await refreshData();
+          showToast(`"${book.title}" siap dibaca offline di Perpus Impi.`);
+          reader.open(book);
+        } catch (err) {
+          showToast(err.message || 'Gagal mengimpor otomatis. Membuka tautan Gutenberg.');
+          if (item.readUrl) window.open(item.readUrl, '_blank', 'noopener,noreferrer');
+        } finally {
+          btn.disabled = false;
+          btn.innerHTML = orig;
+        }
+      },
+      onLaunchBacaApps: (item) => {
+        launchStore('bacaapps', item.title, 'search', item.readUrl || '');
+      },
+      onSaveDiscoveryToShelf: async (item) => {
+        const now = new Date().toISOString();
+        const svcId = item.source === 'bacaapps' ? 'bacaapps' : (item.recommendedServices?.[0] || 'gramedia');
+        const book = {
+          id: `saved-${item.id}-${Date.now().toString(36)}`,
+          title: item.title,
+          author: item.author || 'Penulis Tidak Tercantum',
+          language: item.language || 'id',
+          format: 'external',
+          sourceType: item.source || 'external',
+          sourceLabel: item.sourceLabel || 'Katalog',
+          serviceId: svcId,
+          ownership: item.source === 'bacaapps' ? 'purchased' : 'wishlist',
+          externalUrl: item.readUrl || getServiceById(svcId)?.searchUrl(item.title) || '',
+          shelf: 'want',
+          coverUrl: item.coverUrl || '',
+          description: item.description || '',
+          progress: { chapterIndex: 0, scrollRatio: 0, percent: 0 },
+          addedAt: now,
+          lastReadAt: null,
+        };
+        await saveBook(book);
+        await refreshData();
+        showToast(`"${item.title}" disimpan ke rak Ingin Dibaca.`);
+      },
+      onOpenPaidPicker: (item) => openPaidServicePickerModal(item),
+    });
+    return;
+  }
+
+  if (state.view === 'hub') {
+    renderHubView(mainEl, state, {
+      ...sharedLauncherHandlers,
+      onHubQueryChange: (q) => {
+        state.hubQuery = q;
+      },
+      onAddExternalBook: (serviceId) => openExternalBookModal(serviceId),
+      onAddCustomLink: () => openCustomLinkModal(),
+      onDeleteCustomLink: (id) => {
+        const next = (state.prefs.customLinks || []).filter((l) => l.id !== id);
+        updatePrefs({ customLinks: next });
+        renderCurrentView();
+        showToast('Tautan kustom dihapus.');
+      },
+    });
+    return;
+  }
+
+  if (state.view === 'journal') {
+    renderJournalView(mainEl, state, {
+      onJournalQueryChange: (q) => {
+        state.journalQuery = q;
+        renderCurrentView();
+        const input = mainEl.querySelector('#journal-search-input');
+        if (input) {
+          input.focus();
+          input.setSelectionRange(q.length, q.length);
+        }
+      },
+      onAddStandaloneQuote: () => openAddQuoteModal(),
+      onExportNotesMarkdown: () => exportHighlightsMarkdown(),
+      onJumpToBook: (bookId, chIdx) => openBookById(bookId, chIdx),
+      onDeleteHighlight: async (id) => {
+        await deleteHighlight(id);
+        await refreshData();
+        renderCurrentView();
+        showToast('Kutipan dihapus.');
+      },
+    });
+  }
+}
+
+function openBookById(bookId, targetChapter = null) {
+  const book = state.books.find((b) => b.id === bookId);
+  if (!book) return;
+  if (book.format === 'external') {
+    openBookManageModal(book.id);
+    return;
+  }
+  reader.open(book, targetChapter);
+}
+
+// ============================================================================
+// Modals
+// ============================================================================
+function showModal(html) {
+  modalRootEl.innerHTML = `<div class="modal-card">${html}</div>`;
+  modalRootEl.classList.remove('is-hidden');
+  modalRootEl.querySelectorAll('[data-close-modal]').forEach((btn) => {
+    btn.addEventListener('click', closeModal);
+  });
+}
+
+function closeModal() {
+  modalRootEl.classList.add('is-hidden');
+  modalRootEl.innerHTML = '';
+}
+
+modalRootEl.addEventListener('click', (e) => {
+  if (e.target === modalRootEl) closeModal();
+});
+
+function openBookManageModal(bookId) {
+  const book = state.books.find((b) => b.id === bookId);
+  if (!book) return;
+  const pct = Math.round(book.progress?.percent || 0);
+  const isExt = book.format === 'external';
+  const svc = isExt ? getServiceById(book.serviceId) : null;
+  const bookNotes = state.highlights.filter((h) => h.bookId === book.id);
+
+  showModal(`
+    <div class="modal-head">
+      <div>
+        <span class="pill">${escapeHtml(svc ? svc.name : book.sourceLabel || 'Perpus Impi')}</span>
+        <h2 class="modal-title" style="margin-top:0.35rem;">${escapeHtml(book.title)}</h2>
+        <div style="font-size:0.86rem; color:var(--ink-muted);">${escapeHtml(book.author || 'Koleksi Pribadi')}</div>
+      </div>
+      <button class="btn btn-ghost btn-icon" data-close-modal aria-label="Tutup">${ICONS.close}</button>
+    </div>
+
+    ${book.description ? `<p style="font-size:0.88rem; color:var(--ink-soft); margin:0 0 1rem;">${escapeHtml(book.description)}</p>` : ''}
+
+    <div class="form-stack">
+      <div style="display:grid; grid-template-columns:${isExt ? '1fr 1fr' : '1fr'}; gap:0.75rem;">
+        <div>
+          <label class="field-label" for="m-book-shelf">Status Rak</label>
+          <select id="m-book-shelf" class="select">
+            <option value="reading" ${book.shelf === 'reading' ? 'selected' : ''}>Sedang Dibaca</option>
+            <option value="want" ${book.shelf === 'want' ? 'selected' : ''}>Ingin Dibaca</option>
+            <option value="finished" ${book.shelf === 'finished' ? 'selected' : ''}>Selesai Dibaca</option>
+          </select>
+        </div>
+        ${isExt ? `
+          <div>
+            <label class="field-label" for="m-book-own">Status Kepemilikan</label>
+            <select id="m-book-own" class="select">
+              <option value="purchased" ${book.ownership === 'purchased' ? 'selected' : ''}>Sudah Dibeli</option>
+              <option value="borrowed" ${book.ownership === 'borrowed' ? 'selected' : ''}>Sedang Dipinjam</option>
+              <option value="wishlist" ${book.ownership === 'wishlist' || !book.ownership ? 'selected' : ''}>Wishlist / Belum Dibeli</option>
+            </select>
+          </div>
+        ` : ''}
+      </div>
+
+      ${isExt ? `
+        <div>
+          <label class="field-label" for="m-book-progress">Progres Baca di ${escapeHtml(svc ? svc.shortName : 'Layanan')} · <strong id="m-prog-text">${pct}%</strong></label>
+          <input type="range" id="m-book-progress" min="0" max="100" value="${pct}" style="width:100%; accent-color:var(--accent);" />
+        </div>
+        <div>
+          <label class="field-label" for="m-book-price">Catatan Harga / Pinjaman (opsional)</label>
+          <input type="text" id="m-book-price" class="input" value="${escapeHtml(book.priceNote || '')}" placeholder="Mis. Rp 85.000 · Promo Diskon" />
+        </div>
+        <div>
+          <label class="field-label" for="m-book-url">Tautan Langsung Buku (opsional)</label>
+          <input type="url" id="m-book-url" class="input" value="${escapeHtml(book.externalUrl || '')}" placeholder="https://..." />
+        </div>
+      ` : ''}
+
+      <div class="action-row" style="justify-content:space-between; padding-top:0.5rem; border-top:1px solid var(--border);">
+        <div class="action-row">
+          ${!isExt ? `<button class="btn btn-primary btn-sm" id="m-open-reader">${ICONS.bookOpen} Baca Sekarang</button>` : ''}
+          ${isExt && (book.externalUrl || svc) ? `
+            <a class="btn btn-primary btn-sm" href="${escapeHtml(book.externalUrl || svc.searchUrl(book.title))}" target="_blank" rel="noopener noreferrer">
+              ${ICONS.external} Buka di ${escapeHtml(svc ? svc.shortName : 'Layanan')}
+            </a>
+          ` : ''}
+          <button class="btn btn-secondary btn-sm" id="m-add-quote">${ICONS.feather} Catat Kutipan (${bookNotes.length})</button>
+        </div>
+        <div class="action-row">
+          <button class="btn btn-secondary btn-sm" id="m-save-book">Simpan</button>
+          <button class="btn btn-danger-ghost btn-sm" id="m-del-book">${ICONS.trash} Hapus</button>
+        </div>
+      </div>
+
+      ${isExt ? `
+        <div style="padding-top:0.5rem;">
+          <span class="field-label">Bandingkan atau buka di layanan akunmu lainnya:</span>
+          <div class="action-row">
+            ${PAID_SERVICES.map((s) => `
+              <button type="button" class="btn btn-ghost btn-xs" data-modal-launch="${s.id}">${ICONS.external} ${escapeHtml(s.shortName)}</button>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  `);
+
+  const progInput = modalRootEl.querySelector('#m-book-progress');
+  const progText = modalRootEl.querySelector('#m-prog-text');
+  progInput?.addEventListener('input', () => {
+    progText.textContent = `${progInput.value}%`;
+  });
+
+  modalRootEl.querySelectorAll('[data-modal-launch]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      closeModal();
+      launchStore(btn.dataset.modalLaunch, book.title, 'search');
+    });
+  });
+
+  modalRootEl.querySelector('#m-open-reader')?.addEventListener('click', () => {
+    closeModal();
+    reader.open(book);
+  });
+
+  modalRootEl.querySelector('#m-add-quote')?.addEventListener('click', () => {
+    closeModal();
+    openAddQuoteModal(book);
+  });
+
+  modalRootEl.querySelector('#m-save-book')?.addEventListener('click', async () => {
+    book.shelf = modalRootEl.querySelector('#m-book-shelf').value;
+    const ownSel = modalRootEl.querySelector('#m-book-own');
+    if (ownSel) book.ownership = ownSel.value;
+    const priceIn = modalRootEl.querySelector('#m-book-price');
+    if (priceIn) book.priceNote = priceIn.value.trim();
+    if (progInput) {
+      const percent = Number(progInput.value);
+      book.progress = { chapterIndex: 0, scrollRatio: percent / 100, percent };
+      if (percent >= 100) book.shelf = 'finished';
+    }
+    const urlInput = modalRootEl.querySelector('#m-book-url');
+    if (urlInput) book.externalUrl = urlInput.value.trim();
+    book.lastReadAt = new Date().toISOString();
+    await saveBook(book);
+    await refreshData();
+    closeModal();
+    renderCurrentView();
+    showToast('Perubahan buku disimpan.');
+  });
+
+  modalRootEl.querySelector('#m-del-book')?.addEventListener('click', async () => {
+    if (!window.confirm(`Hapus "${book.title}" beserta catatannya dari Perpus Impi?`)) return;
+    await deleteBook(book.id);
+    await refreshData();
+    closeModal();
+    renderCurrentView();
+    showToast('Buku dihapus dari rak.');
+  });
+}
+
+function openExternalBookModal(defaultServiceId = 'gramedia') {
+  showModal(`
+    <div class="modal-head">
+      <div>
+        <h2 class="modal-title">Catat Buku dari Layanan Berbayar</h2>
+        <p style="margin:0.2rem 0 0; font-size:0.84rem; color:var(--ink-muted);">Pantau status pembelian, progres, &amp; kutipan buku dari seluruh akunmu di satu rak.</p>
+      </div>
+      <button class="btn btn-ghost btn-icon" data-close-modal aria-label="Tutup">${ICONS.close}</button>
+    </div>
+
+    <form id="ext-book-form" class="form-stack">
+      <div>
+        <label class="field-label" for="ext-title">Judul Buku *</label>
+        <input type="text" id="ext-title" class="input" required placeholder="Mis. Laut Bercerita" />
+      </div>
+      <div>
+        <label class="field-label" for="ext-author">Penulis</label>
+        <input type="text" id="ext-author" class="input" placeholder="Mis. Leila S. Chudori" />
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem;">
+        <div>
+          <label class="field-label" for="ext-service">Layanan</label>
+          <select id="ext-service" class="select">
+            ${PAID_SERVICES.map((s) => `<option value="${s.id}" ${s.id === defaultServiceId ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+            <option value="other">Buku Cetak / Lainnya</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="ext-own">Status Kepemilikan</label>
+          <select id="ext-own" class="select">
+            <option value="purchased">Sudah Dibeli</option>
+            <option value="borrowed">Sedang Dipinjam</option>
+            <option value="wishlist">Wishlist / Ingin Dibeli</option>
+          </select>
+        </div>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem;">
+        <div>
+          <label class="field-label" for="ext-shelf">Status Rak</label>
+          <select id="ext-shelf" class="select">
+            <option value="reading">Sedang Dibaca</option>
+            <option value="want">Ingin Dibaca</option>
+            <option value="finished">Selesai Dibaca</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="ext-price">Catatan Harga (opsional)</label>
+          <input type="text" id="ext-price" class="input" placeholder="Mis. Rp 79.000" />
+        </div>
+      </div>
+      <div>
+        <label class="field-label" for="ext-url">Tautan Buku (opsional)</label>
+        <input type="url" id="ext-url" class="input" placeholder="Kosongkan untuk otomatis buat tautan pencarian layanan" />
+      </div>
+      <div class="action-row" style="justify-content:flex-end;">
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal>Batal</button>
+        <button type="submit" class="btn btn-primary btn-sm">Simpan ke Rak</button>
+      </div>
+    </form>
+  `);
+
+  modalRootEl.querySelector('#ext-book-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const title = modalRootEl.querySelector('#ext-title').value.trim();
+    if (!title) return;
+    const author = modalRootEl.querySelector('#ext-author').value.trim() || 'Koleksi Eksternal';
+    const serviceId = modalRootEl.querySelector('#ext-service').value;
+    const ownership = modalRootEl.querySelector('#ext-own').value;
+    const shelf = modalRootEl.querySelector('#ext-shelf').value;
+    const priceNote = modalRootEl.querySelector('#ext-price').value.trim();
+    const svc = getServiceById(serviceId);
+    const customUrl = modalRootEl.querySelector('#ext-url').value.trim();
+
+    const now = new Date().toISOString();
+    const book = {
+      id: `ext-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      author,
+      language: 'id',
+      format: 'external',
+      sourceType: 'paid-hub',
+      sourceLabel: svc ? svc.name : 'Buku Cetak / Lainnya',
+      serviceId,
+      ownership,
+      priceNote,
+      externalUrl: customUrl || (svc ? svc.searchUrl(title) : ''),
+      shelf,
+      coverUrl: '',
+      description: `Dicatat dari ${svc ? svc.name : 'koleksi eksternal'}${priceNote ? ` (${priceNote})` : ''} di Perpus Impi.`,
+      progress: { chapterIndex: 0, scrollRatio: 0, percent: shelf === 'finished' ? 100 : 0 },
+      addedAt: now,
+      lastReadAt: now,
+    };
+
+    await saveBook(book);
+    await refreshData();
+    closeModal();
+    setActiveNav('library');
+    showToast(`"${title}" ditambahkan ke Rak Buku.`);
+  });
+}
+
+function openPaidServicePickerModal(item) {
+  showModal(`
+    <div class="modal-head">
+      <div>
+        <h2 class="modal-title">Luncurkan "${escapeHtml(item.title)}"</h2>
+        <p style="margin:0.2rem 0 0; font-size:0.84rem; color:var(--ink-muted);">Pilih toko tujuan—saat kamu kembali ke Perpus Impi, kartu pencatatan otomatis akan menyambutmu.</p>
+      </div>
+      <button class="btn btn-ghost btn-icon" data-close-modal aria-label="Tutup">${ICONS.close}</button>
+    </div>
+
+    <div style="display:grid; gap:0.55rem;">
+      ${PAID_SERVICES.map((svc) => `
+        <button type="button" class="btn btn-secondary" style="justify-content:space-between; padding:0.72rem 1rem;" data-pick-launch="${svc.id}">
+          <span><strong>${escapeHtml(svc.name)}</strong> <span style="color:var(--ink-muted); font-size:0.8rem;">· ${escapeHtml(svc.category)}</span></span>
+          ${ICONS.external}
+        </button>
+      `).join('')}
+    </div>
+  `);
+
+  modalRootEl.querySelectorAll('[data-pick-launch]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      closeModal();
+      launchStore(btn.dataset.pickLaunch, item.title, 'search');
+    });
+  });
+}
+
+function openCustomLinkModal() {
+  showModal(`
+    <div class="modal-head">
+      <h2 class="modal-title">Tambah Tautan Layanan Kustom</h2>
+      <button class="btn btn-ghost btn-icon" data-close-modal aria-label="Tutup">${ICONS.close}</button>
+    </div>
+    <form id="custom-link-form" class="form-stack">
+      <div>
+        <label class="field-label" for="cl-name">Nama Layanan / Situs *</label>
+        <input type="text" id="cl-name" class="input" required placeholder="Mis. Calibre-Web Rumah / KaryaKarsa" />
+      </div>
+      <div>
+        <label class="field-label" for="cl-url">URL *</label>
+        <input type="url" id="cl-url" class="input" required placeholder="https://..." />
+      </div>
+      <div>
+        <label class="field-label" for="cl-cat">Label Kategori</label>
+        <input type="text" id="cl-cat" class="input" placeholder="Mis. Server Pribadi / Komunitas" />
+      </div>
+      <div class="action-row" style="justify-content:flex-end;">
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal>Batal</button>
+        <button type="submit" class="btn btn-primary btn-sm">Simpan Tautan</button>
+      </div>
+    </form>
+  `);
+
+  modalRootEl.querySelector('#custom-link-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = modalRootEl.querySelector('#cl-name').value.trim();
+    const url = modalRootEl.querySelector('#cl-url').value.trim();
+    const category = modalRootEl.querySelector('#cl-cat').value.trim() || 'Tautan Kustom';
+    if (!name || !url) return;
+    const next = [...(state.prefs.customLinks || []), { id: `cl-${Date.now()}`, name, url, category }];
+    updatePrefs({ customLinks: next });
+    closeModal();
+    renderCurrentView();
+    showToast(`Tautan "${name}" disimpan.`);
+  });
+}
+
+function openAddQuoteModal(preselectedBook = null) {
+  showModal(`
+    <div class="modal-head">
+      <h2 class="modal-title">Tulis Kutipan &amp; Catatan</h2>
+      <button class="btn btn-ghost btn-icon" data-close-modal aria-label="Tutup">${ICONS.close}</button>
+    </div>
+    <form id="quote-form" class="form-stack">
+      <div>
+        <label class="field-label" for="q-book">Buku</label>
+        <select id="q-book" class="select">
+          <option value="">— Catatan Lepas —</option>
+          ${state.books.map((b) => `<option value="${escapeHtml(b.id)}" ${preselectedBook?.id === b.id ? 'selected' : ''}>${escapeHtml(b.title)}</option>`).join('')}
+        </select>
+      </div>
+      <div>
+        <label class="field-label" for="q-text">Kutipan *</label>
+        <textarea id="q-text" class="textarea" required placeholder="Tulis kalimat yang ingin kamu simpan..."></textarea>
+      </div>
+      <div>
+        <label class="field-label" for="q-note">Catatan / Halaman (opsional)</label>
+        <input type="text" id="q-note" class="input" placeholder="Mis. Hal. 84 — ide bagus untuk direnungkan" />
+      </div>
+      <div>
+        <span class="field-label">Warna Sorotan</span>
+        <div class="action-row">
+          <label class="pill" style="cursor:pointer;"><input type="radio" name="q-color" value="honey" checked /> Madu</label>
+          <label class="pill" style="cursor:pointer;"><input type="radio" name="q-color" value="terracotta" /> Terakota</label>
+          <label class="pill" style="cursor:pointer;"><input type="radio" name="q-color" value="sage" /> Sage</label>
+        </div>
+      </div>
+      <div class="action-row" style="justify-content:flex-end;">
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal>Batal</button>
+        <button type="submit" class="btn btn-primary btn-sm">Simpan Kutipan</button>
+      </div>
+    </form>
+  `);
+
+  modalRootEl.querySelector('#quote-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const bookId = modalRootEl.querySelector('#q-book').value;
+    const book = state.books.find((b) => b.id === bookId);
+    const quote = modalRootEl.querySelector('#q-text').value.trim();
+    const note = modalRootEl.querySelector('#q-note').value.trim();
+    const color = modalRootEl.querySelector('input[name="q-color"]:checked')?.value || 'honey';
+    if (!quote) return;
+
+    await saveHighlight({
+      id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      bookId: book ? book.id : '',
+      bookTitle: book ? book.title : 'Catatan Lepas',
+      bookAuthor: book ? book.author : '',
+      chapterIndex: 0,
+      chapterTitle: book?.format === 'external' ? (book.sourceLabel || 'Layanan Eksternal') : 'Catatan Pribadi',
+      quote,
+      note,
+      color,
+      createdAt: new Date().toISOString(),
+    });
+    await refreshData();
+    closeModal();
+    renderCurrentView();
+    showToast('Kutipan disimpan ke Jurnal Catatan.');
+  });
+}
+
+function openSettingsModal() {
+  showModal(`
+    <div class="modal-head">
+      <div>
+        <h2 class="modal-title">Pengaturan &amp; Cadangan Lokal</h2>
+        <p style="margin:0.2rem 0 0; font-size:0.84rem; color:var(--ink-muted);">Perpus Impi bekerja 100% tanpa login. Seluruh datamu tinggal aman di perangkat ini.</p>
+      </div>
+      <button class="btn btn-ghost btn-icon" data-close-modal aria-label="Tutup">${ICONS.close}</button>
+    </div>
+
+    <div class="form-stack">
+      <div>
+        <span class="field-label">Suasana Warna Utama</span>
+        <div class="seg-group">
+          <button class="seg-btn ${state.prefs.theme === 'paper' ? 'is-active' : ''}" data-s-theme="paper">Kertas Hangat</button>
+          <button class="seg-btn ${state.prefs.theme === 'sepia' ? 'is-active' : ''}" data-s-theme="sepia">Sepia Senja</button>
+          <button class="seg-btn ${state.prefs.theme === 'night' ? 'is-active' : ''}" data-s-theme="night">Malam Teduh</button>
+        </div>
+      </div>
+
+      <div>
+        <label class="field-label" for="s-gbooks-key">Google Books API Key (Opsional)</label>
+        <input type="password" id="s-gbooks-key" class="input" value="${escapeHtml(state.prefs.googleBooksApiKey || '')}" placeholder="Opsional — untuk kuota pencarian Google Books yang lebih lega" />
+        <p class="field-hint">Disimpan hanya di browser perangkat ini. Wikisource, Project Gutenberg, dan Open Library tetap berfungsi tanpa API key.</p>
+      </div>
+
+      <div style="padding-top:0.85rem; border-top:1px solid var(--border);">
+        <span class="field-label">Pasang sebagai Aplikasi di HP / Laptop (PWA)</span>
+        <p class="field-hint" style="margin-top:0; margin-bottom:0.65rem;">
+          ${isStandalonePwa()
+            ? 'Perpus Impi sudah terpasang sebagai aplikasi mandiri dan siap dipakai secara offline.'
+            : deferredInstallPrompt
+              ? 'Klik tombol di bawah untuk langsung memasang ikon Perpus Impi ke layar utama perangkatmu.'
+              : 'Di Android (Chrome): ketuk ⋮ → Tambah ke Layar Utama / Install app. Di iPhone (Safari): ketuk Bagikan (↑) → Tambah ke Layar Utama.'}
+        </p>
+        ${deferredInstallPrompt && !isStandalonePwa()
+          ? `<button class="btn btn-primary btn-sm" id="s-install-pwa">${ICONS.download} Pasang Perpus Impi</button>`
+          : ''}
+      </div>
+
+      <div style="padding-top:0.85rem; border-top:1px solid var(--border);">
+        <span class="field-label">Cadangkan &amp; Pulihkan Data (JSON)</span>
+        <p class="field-hint" style="margin-top:0; margin-bottom:0.65rem;">Unduh seluruh daftar rak, progres baca, teks EPUB, kutipan, catatan, dan tautan kustom agar mudah dipindahkan ke perangkat lain.</p>
+        <div class="action-row">
+          <button class="btn btn-primary btn-sm" id="s-export-json">${ICONS.download} Cadangkan JSON</button>
+          <button class="btn btn-secondary btn-sm" id="s-import-json">${ICONS.upload} Pulihkan JSON</button>
+        </div>
+      </div>
+
+      <div class="action-row" style="justify-content:flex-end; padding-top:0.65rem; border-top:1px solid var(--border);">
+        <button class="btn btn-secondary btn-sm" id="s-save-close">Simpan &amp; Tutup</button>
+      </div>
+    </div>
+  `);
+
+  modalRootEl.querySelector('#s-install-pwa')?.addEventListener('click', () => triggerPwaInstall());
+
+  modalRootEl.querySelectorAll('[data-s-theme]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      updatePrefs({ theme: btn.dataset.sTheme });
+      openSettingsModal();
+    });
+  });
+
+  modalRootEl.querySelector('#s-export-json').addEventListener('click', async () => {
+    const payload = await exportBackupJSON();
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    downloadBlob(blob, `perpus-impi-cadangan-${new Date().toISOString().slice(0, 10)}.json`);
+    showToast('File cadangan JSON berhasil diunduh.');
+  });
+
+  modalRootEl.querySelector('#s-import-json').addEventListener('click', () => {
+    backupFileInput.click();
+  });
+
+  modalRootEl.querySelector('#s-save-close').addEventListener('click', () => {
+    const key = modalRootEl.querySelector('#s-gbooks-key').value.trim();
+    updatePrefs({ googleBooksApiKey: key });
+    closeModal();
+    showToast('Pengaturan disimpan.');
+  });
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportHighlightsMarkdown() {
+  const lines = ['# Catatan & Kutipan — Perpus Impi', `Diekspor: ${new Date().toLocaleDateString('id-ID')}`, ''];
+  const grouped = new Map();
+  for (const h of state.highlights) {
+    const key = h.bookTitle || 'Catatan Lepas';
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(h);
+  }
+  for (const [title, list] of grouped.entries()) {
+    lines.push(`## ${title}`, '');
+    for (const h of list) {
+      lines.push(`> ${h.quote}`);
+      if (h.note) lines.push(`> — *Catatan:* ${h.note}`);
+      lines.push('');
+    }
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/markdown; charset=utf-8' });
+  downloadBlob(blob, `catatan-perpus-impi-${new Date().toISOString().slice(0, 10)}.md`);
+  showToast('Catatan diekspor ke Markdown (.md).');
+}
+
+// ============================================================================
+// File Upload, Folder Fallback & Drag-and-Drop Handling
+// ============================================================================
+async function handleImportedFiles(fileList) {
+  const files = [...(fileList || [])];
+  if (files.length === 0) return;
+
+  const nextSigs = [...(state.prefs.importedSignatures || [])];
+  let lastImported = null;
+  for (const file of files) {
+    try {
+      showToast(`Memproses "${file.name}"...`);
+      const { book, binaryBlob } = await importLocalFile(file);
+      await saveBook(book, binaryBlob);
+      nextSigs.push(fileSignature(file));
+      lastImported = book;
+    } catch (err) {
+      showToast(err.message || `Gagal mengimpor ${file.name}`);
+    }
+  }
+
+  if (lastImported) {
+    updatePrefs({ importedSignatures: nextSigs.slice(-500) });
+    await refreshData();
+    setActiveNav('library');
+    showToast(`"${lastImported.title}" siap dibaca di Perpus Impi!`);
+    if (files.length === 1) {
+      reader.open(lastImported);
+    }
+  }
+}
+
+bookFileInput.addEventListener('change', () => {
+  handleImportedFiles(bookFileInput.files);
+  bookFileInput.value = '';
+});
+
+folderFileInput.addEventListener('change', async () => {
+  const files = folderFileInput.files;
+  if (!files || files.length === 0) return;
+  const { files: newOnes } = filterNewFilesFromList(files, state.prefs.importedSignatures || []);
+  folderFileInput.value = '';
+  await importDeduplicatedBatch(newOnes, 'folder pilihan', false);
+});
+
+backupFileInput.addEventListener('change', async () => {
+  const file = backupFileInput.files?.[0];
+  backupFileInput.value = '';
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    const stats = await importBackupJSON(parsed);
+    state.prefs = loadPrefs();
+    applyTheme(state.prefs.theme);
+    await refreshData();
+    closeModal();
+    renderCurrentView();
+    showToast(`Berhasil memulihkan ${stats.booksCount} buku & ${stats.highlightsCount} kutipan.`);
+  } catch (err) {
+    showToast(err.message || 'File cadangan tidak valid.');
+  }
+});
+
+let dragDepth = 0;
+window.addEventListener('dragenter', (e) => {
+  if (!e.dataTransfer?.types?.includes('Files')) return;
+  e.preventDefault();
+  dragDepth++;
+  dropCurtainEl.classList.remove('is-hidden');
+});
+window.addEventListener('dragover', (e) => {
+  if (!e.dataTransfer?.types?.includes('Files')) return;
+  e.preventDefault();
+});
+window.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropCurtainEl.classList.add('is-hidden');
+});
+window.addEventListener('drop', (e) => {
+  if (!e.dataTransfer?.files?.length) return;
+  e.preventDefault();
+  dragDepth = 0;
+  dropCurtainEl.classList.add('is-hidden');
+  handleImportedFiles(e.dataTransfer.files);
+});
+
+// ============================================================================
+// PWA Offline Registration & Native Install Prompt
+// ============================================================================
+let deferredInstallPrompt = null;
+
+function isStandalonePwa() {
+  return (
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    window.navigator.standalone === true
+  );
+}
+
+async function triggerPwaInstall() {
+  if (!deferredInstallPrompt) return;
+  const promptEvent = deferredInstallPrompt;
+  deferredInstallPrompt = null;
+  document.getElementById('btn-install-pwa')?.classList.add('is-hidden');
+  promptEvent.prompt();
+  try {
+    const choice = await promptEvent.userChoice;
+    if (choice?.outcome === 'accepted') {
+      showToast('Perpus Impi sedang dipasang ke perangkatmu!');
+      closeModal();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  if (!isStandalonePwa()) {
+    document.getElementById('btn-install-pwa')?.classList.remove('is-hidden');
+  }
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  document.getElementById('btn-install-pwa')?.classList.add('is-hidden');
+  showToast('Perpus Impi berhasil terpasang sebagai aplikasi!');
+});
+
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  const doReg = () => navigator.serviceWorker.register('./sw.js').catch(() => {});
+  if (document.readyState === 'complete') doReg();
+  else window.addEventListener('load', doReg, { once: true });
+}
+
+// ============================================================================
+// Bootstrap App
+// ============================================================================
+function wireStaticChrome() {
+  document.getElementById('icon-top-upload').innerHTML = ICONS.upload;
+  document.getElementById('icon-settings').innerHTML = ICONS.settings;
+  const installIcon = document.getElementById('icon-install-pwa');
+  if (installIcon) installIcon.innerHTML = ICONS.download;
+  document.getElementById('btn-install-pwa')?.addEventListener('click', triggerPwaInstall);
+
+  document.querySelectorAll('[data-icon]').forEach((el) => {
+    const iconName = el.dataset.icon;
+    if (ICONS[iconName]) el.innerHTML = ICONS[iconName];
+  });
+
+  document.getElementById('brand-home').addEventListener('click', (e) => {
+    e.preventDefault();
+    setActiveNav('library');
+  });
+
+  document.querySelectorAll('[data-nav]').forEach((btn) => {
+    btn.addEventListener('click', () => setActiveNav(btn.dataset.nav));
+  });
+
+  document.querySelectorAll('[data-set-theme]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      updatePrefs({ theme: btn.dataset.setTheme });
+      const label = btn.dataset.setTheme === 'paper' ? 'Kertas Hangat' : btn.dataset.setTheme === 'sepia' ? 'Sepia Senja' : 'Malam Teduh';
+      showToast(`Suasana warna: ${label}`);
+    });
+  });
+
+  document.getElementById('btn-top-upload').addEventListener('click', () => bookFileInput.click());
+  document.getElementById('btn-open-settings').addEventListener('click', openSettingsModal);
+}
+
+async function boot() {
+  registerServiceWorker();
+  wireStaticChrome();
+  applyTheme(state.prefs.theme);
+  await initLibrary();
+  const savedHandle = await getSavedFolderHandle();
+  if (savedHandle) {
+    state.watchFolderHandle = savedHandle;
+    state.watchFolderConnected = true;
+  }
+  await refreshData();
+  renderCurrentView();
+}
+
+boot().catch((err) => {
+  console.error('Gagal memuat Perpus Impi:', err);
+  mainEl.innerHTML = `<div class="empty-state"><h3>Terjadi kendala saat memuat Perpus Impi</h3><p>${escapeHtml(err.message)}</p></div>`;
+});

@@ -1,0 +1,14 @@
+{
+  "name": "perpus-impi",
+  "version": "1.0.0",
+  "description": "Perpus Impi — Ruang baca pribadi hangat, hybrid (file lokal, katalog gratis, dan hub layanan buku berbayar), tanpa login.",
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs",
+    "test": "node test/epubParser.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
