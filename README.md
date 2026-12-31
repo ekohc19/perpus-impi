@@ -9,6 +9,7 @@
 - **Jelajah Katalog Gratis & Ringkasan:** Terhubung ke **Wikisource Indonesia** (impor baca langsung), **Project Gutenberg (Gutendex)**, **Open Library**, opsi **Google Books**, serta pilihan ringkasan populer **BacaApps**.
 - **Smart Store Launcher & Hub 7 Layanan:** Akses cepat ke **Gramedia Digital, Google Play Books, Amazon Kindle, Rakuten Kobo, iPusnas (Perpusnas RI), Everand (Scribd),** dan **BacaApps**, lengkap dengan kartu konfirmasi otomatis saat kembali dari toko.
 - **Pindai Folder Otomatis (Watch Folder):** Hubungkan folder ebook bebas-DRM lokal agar berkas baru masuk otomatis tanpa duplikat.
+- **Sinkronisasi Otomatis Real-Time (HP ↔ MacBook):** Opsional lewat Firebase Firestore (gratis Spark Plan) dengan **Kode Ruang Pribadi** & **Tautan Pairing 1-Klik** (`?sync=...`), tetap tanpa layar login. Aturan keamanan tersedia di `firestore.rules`.
 - **Jurnal Catatan & Cadangan JSON:** Seluruh kutipan bisa diekspor ke Markdown (`.md`), dan seluruh data rak bisa dicadangkan/dipulihkan lewat berkas JSON.
 
 ## Cara Memasang di HP & Laptop

@@ -1,6 +1,6 @@
 // Service Worker Perpus Impi — Mode Offline Penuh & Pembaruan Otomatis
 
-const CACHE_NAME = 'perpus-impi-v1';
+const CACHE_NAME = 'perpus-impi-v2';
 
 const APP_SHELL_FILES = [
   './',
@@ -18,6 +18,7 @@ const APP_SHELL_FILES = [
   './src/data/providers.js',
   './src/data/starterBooks.js',
   './src/lib/db.js',
+  './src/lib/cloudSync.js',
   './src/lib/epubParser.js',
   './src/lib/fileImporter.js',
   './src/lib/folderWatcher.js',

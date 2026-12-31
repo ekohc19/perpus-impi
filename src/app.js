@@ -14,6 +14,25 @@ import {
   exportBackupJSON,
   importBackupJSON,
 } from './lib/db.js';
+import {
+  generateSyncCode,
+  normalizeSyncCode,
+  maskSyncCode,
+  buildPairingUrl,
+  getSyncState,
+  setSyncCallbacks,
+  connectSync,
+  syncNow,
+  disconnectSync,
+  pushBook,
+  schedulePushBook,
+  pushBookDeleted,
+  pushHighlight,
+  pushHighlightDeleted,
+  pushBookmark,
+  pushBookmarkDeleted,
+  schedulePushPrefs,
+} from './lib/cloudSync.js';
 import { importLocalFile } from './lib/fileImporter.js';
 import {
   getSavedFolderHandle,
@@ -51,6 +70,7 @@ const state = {
   watchFolderHandle: null,
   watchFolderConnected: false,
   isScanningFolder: false,
+  syncUiRevealed: false,
 };
 
 const mainEl = document.getElementById('main-content');
@@ -88,15 +108,30 @@ function applyTheme(theme) {
 function updatePrefs(partial) {
   state.prefs = savePrefs(partial);
   if (partial.theme) applyTheme(partial.theme);
+  schedulePushPrefs(Object.keys(partial || {}));
 }
 
 const reader = new ReaderController(readerOverlayEl, {
   getPrefs: () => state.prefs,
   updatePrefs,
-  onBookUpdated: (updated) => {
+  onBookUpdated: (updated, opts = {}) => {
     const idx = state.books.findIndex((b) => b.id === updated.id);
     if (idx !== -1) state.books[idx] = updated;
     else state.books.unshift(updated);
+    if (opts.debounced) schedulePushBook(updated);
+    else pushBook(updated);
+  },
+  onHighlightSaved: (hl) => {
+    pushHighlight(hl);
+  },
+  onHighlightDeleted: (id, deletedAt) => {
+    pushHighlightDeleted(id, deletedAt);
+  },
+  onBookmarkSaved: (bm) => {
+    pushBookmark(bm);
+  },
+  onBookmarkDeleted: (id, deletedAt) => {
+    pushBookmarkDeleted(id, deletedAt);
   },
   onClose: async () => {
     await refreshData();
@@ -184,7 +219,8 @@ async function confirmStoreReturn(kind, { title, author, priceNote }) {
     lastReadAt: now,
   };
 
-  await saveBook(book);
+  const saved = await saveBook(book);
+  pushBook(saved);
   state.pendingStoreVisit = null;
   state.launcherQuery = '';
   await refreshData();
@@ -244,10 +280,11 @@ async function importDeduplicatedBatch(newFileItems, sourceLabel = 'Folder Buku'
   for (const { file, sig } of newFileItems) {
     try {
       const { book, binaryBlob } = await importLocalFile(file);
-      await saveBook(book, binaryBlob);
+      const saved = await saveBook(book, binaryBlob);
+      pushBook(saved);
       nextSigs.push(sig);
       importedCount++;
-      lastBook = book;
+      lastBook = saved;
     } catch {
       // lewati file rusak / tak didukung
     }
@@ -396,10 +433,11 @@ function renderCurrentView() {
         btn.textContent = 'Mengambil naskah...';
         try {
           const book = await fetchWikisourceFullBook(item.wikiTitle || item.title);
-          await saveBook(book);
+          const saved = await saveBook(book);
+          pushBook(saved);
           await refreshData();
-          showToast(`"${book.title}" ditambahkan ke Rak Buku.`);
-          reader.open(book);
+          showToast(`"${saved.title}" ditambahkan ke Rak Buku.`);
+          reader.open(saved);
         } catch (err) {
           showToast(err.message || 'Gagal mengimpor naskah Wikisource.');
           if (item.readUrl) window.open(item.readUrl, '_blank', 'noopener,noreferrer');
@@ -414,10 +452,11 @@ function renderCurrentView() {
         btn.textContent = 'Mengunduh buku...';
         try {
           const book = await importGutenbergBook(item);
-          await saveBook(book);
+          const saved = await saveBook(book);
+          pushBook(saved);
           await refreshData();
-          showToast(`"${book.title}" siap dibaca offline di Perpus Impi.`);
-          reader.open(book);
+          showToast(`"${saved.title}" siap dibaca offline di Perpus Impi.`);
+          reader.open(saved);
         } catch (err) {
           showToast(err.message || 'Gagal mengimpor otomatis. Membuka tautan Gutenberg.');
           if (item.readUrl) window.open(item.readUrl, '_blank', 'noopener,noreferrer');
@@ -450,7 +489,8 @@ function renderCurrentView() {
           addedAt: now,
           lastReadAt: null,
         };
-        await saveBook(book);
+        const saved = await saveBook(book);
+        pushBook(saved);
         await refreshData();
         showToast(`"${item.title}" disimpan ke rak Ingin Dibaca.`);
       },
@@ -492,7 +532,8 @@ function renderCurrentView() {
       onExportNotesMarkdown: () => exportHighlightsMarkdown(),
       onJumpToBook: (bookId, chIdx) => openBookById(bookId, chIdx),
       onDeleteHighlight: async (id) => {
-        await deleteHighlight(id);
+        const deletedAt = await deleteHighlight(id);
+        pushHighlightDeleted(id, deletedAt);
         await refreshData();
         renderCurrentView();
         showToast('Kutipan dihapus.');
@@ -654,7 +695,8 @@ function openBookManageModal(bookId) {
     const urlInput = modalRootEl.querySelector('#m-book-url');
     if (urlInput) book.externalUrl = urlInput.value.trim();
     book.lastReadAt = new Date().toISOString();
-    await saveBook(book);
+    const savedBook = await saveBook(book);
+    pushBook(savedBook);
     await refreshData();
     closeModal();
     renderCurrentView();
@@ -663,7 +705,8 @@ function openBookManageModal(bookId) {
 
   modalRootEl.querySelector('#m-del-book')?.addEventListener('click', async () => {
     if (!window.confirm(`Hapus "${book.title}" beserta catatannya dari Perpus Impi?`)) return;
-    await deleteBook(book.id);
+    const delRes = await deleteBook(book.id);
+    pushBookDeleted(book.id, delRes);
     await refreshData();
     closeModal();
     renderCurrentView();
@@ -765,7 +808,8 @@ function openExternalBookModal(defaultServiceId = 'gramedia') {
       lastReadAt: now,
     };
 
-    await saveBook(book);
+    const saved = await saveBook(book);
+    pushBook(saved);
     await refreshData();
     closeModal();
     setActiveNav('library');
@@ -887,7 +931,7 @@ function openAddQuoteModal(preselectedBook = null) {
     const color = modalRootEl.querySelector('input[name="q-color"]:checked')?.value || 'honey';
     if (!quote) return;
 
-    await saveHighlight({
+    const savedHl = await saveHighlight({
       id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       bookId: book ? book.id : '',
       bookTitle: book ? book.title : 'Catatan Lepas',
@@ -899,6 +943,7 @@ function openAddQuoteModal(preselectedBook = null) {
       color,
       createdAt: new Date().toISOString(),
     });
+    pushHighlight(savedHl);
     await refreshData();
     closeModal();
     renderCurrentView();
@@ -906,18 +951,264 @@ function openAddQuoteModal(preselectedBook = null) {
   });
 }
 
+async function copyTextToClipboard(text, successMsg) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      showToast(successMsg);
+      return;
+    }
+  } catch {
+    // lanjut ke fallback textarea
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    showToast(successMsg);
+  } catch {
+    window.prompt('Salin teks berikut:', text);
+  }
+}
+
+function formatLastSyncedTime(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+function updateSyncStatusUI(syncState = getSyncState()) {
+  const pill = document.getElementById('btn-sync-status');
+  const label = document.getElementById('sync-status-text');
+  if (pill) {
+    pill.classList.toggle('is-hidden', !syncState.enabled);
+    pill.classList.remove('is-connected', 'is-syncing', 'is-connecting', 'is-offline', 'is-error');
+    if (syncState.enabled) {
+      const cls =
+        syncState.status === 'connected'
+          ? 'is-connected'
+          : syncState.status === 'syncing' || syncState.status === 'connecting'
+            ? 'is-syncing'
+            : syncState.status === 'offline'
+              ? 'is-offline'
+              : syncState.status === 'error'
+                ? 'is-error'
+                : 'is-connected';
+      pill.classList.add(cls);
+      const shortText =
+        syncState.status === 'connected'
+          ? 'Sinkron'
+          : syncState.status === 'syncing' || syncState.status === 'connecting'
+            ? 'Menyinkron...'
+            : syncState.status === 'offline'
+              ? 'Offline'
+              : syncState.status === 'error'
+                ? 'Cek Sinkron'
+                : 'Sinkron';
+      if (label) label.textContent = shortText;
+      pill.title = syncState.error
+        ? `Sinkronisasi: ${syncState.error}`
+        : `Sinkron otomatis aktif (${shortText})`;
+    }
+  }
+
+  const panelHost = modalRootEl.querySelector('#sync-panel-host');
+  if (panelHost) {
+    renderSyncPanel(panelHost);
+  }
+}
+
+function renderSyncPanel(hostEl) {
+  const sync = getSyncState();
+  const isBusy = sync.status === 'connecting' || sync.status === 'syncing';
+  const lastTime = formatLastSyncedTime(sync.lastSyncedAt);
+
+  if (!sync.enabled) {
+    hostEl.innerHTML = `
+      <div class="sync-card">
+        <div class="sync-card-head">
+          <h3 class="sync-card-title">${ICONS.cloud} Sinkron Otomatis (HP ↔ MacBook)</h3>
+          <span class="sync-status-badge">Belum Aktif</span>
+        </div>
+        <p class="field-hint" style="margin:0;">
+          Sinkronkan rak buku, progres halaman, kutipan, penanda, dan tema secara real-time antar perangkat tanpa login.
+        </p>
+        <div class="action-row">
+          <button type="button" class="btn btn-primary btn-sm" id="sync-btn-create">
+            ${ICONS.cloud} Aktifkan Sinkron &amp; Buat Kode Ruang
+          </button>
+        </div>
+        <div style="padding-top:0.55rem; border-top:1px solid var(--border);">
+          <label class="field-label" for="sync-join-input" style="font-size:0.78rem;">Sudah punya Kode Ruang dari perangkat lain?</label>
+          <div class="sync-join-row">
+            <input type="text" id="sync-join-input" class="input" placeholder="IMPI-XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" />
+            <button type="button" class="btn btn-secondary btn-sm" id="sync-btn-join">Hubungkan</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    hostEl.querySelector('#sync-btn-create')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'Menghubungkan...';
+      const freshCode = generateSyncCode();
+      state.syncUiRevealed = true;
+      try {
+        await connectSync(freshCode);
+        state.prefs = loadPrefs();
+        showToast('Ruang Sinkron aktif! Salin Tautan Pairing untuk dihubungkan ke HP.');
+      } catch (err) {
+        showToast(err.message || 'Gagal mengaktifkan sinkronisasi.');
+      }
+    });
+
+    const joinAction = async () => {
+      const inputEl = hostEl.querySelector('#sync-join-input');
+      const raw = inputEl?.value?.trim() || '';
+      const norm = normalizeSyncCode(raw);
+      if (!norm) {
+        showToast('Masukkan Kode Ruang yang valid (contoh: IMPI-XXXX-XXXX-XXXX-XXXX).');
+        inputEl?.focus();
+        return;
+      }
+      const btn = hostEl.querySelector('#sync-btn-join');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Menghubungkan...';
+      }
+      try {
+        await connectSync(norm);
+        state.prefs = loadPrefs();
+        showToast('Berhasil terhubung ke Ruang Sinkron!');
+      } catch (err) {
+        showToast(err.message || 'Gagal menghubungkan ke Ruang Sinkron.');
+      }
+    };
+
+    hostEl.querySelector('#sync-btn-join')?.addEventListener('click', joinAction);
+    hostEl.querySelector('#sync-join-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        joinAction();
+      }
+    });
+    return;
+  }
+
+  const badgeClass =
+    sync.status === 'connected'
+      ? 'is-connected'
+      : sync.status === 'error'
+        ? 'is-error'
+        : '';
+  const badgeText =
+    sync.status === 'connected'
+      ? `Tersambung${lastTime ? ` · ${lastTime}` : ''}`
+      : sync.status === 'syncing' || sync.status === 'connecting'
+        ? 'Menyinkronkan...'
+        : sync.status === 'offline'
+          ? 'Mode Offline'
+          : sync.status === 'error'
+            ? 'Perlu Perhatian'
+            : 'Aktif';
+
+  const displayCode = state.syncUiRevealed ? sync.syncCode : maskSyncCode(sync.syncCode);
+
+  hostEl.innerHTML = `
+    <div class="sync-card">
+      <div class="sync-card-head">
+        <h3 class="sync-card-title">${ICONS.cloud} Sinkron Otomatis (HP ↔ MacBook)</h3>
+        <span class="sync-status-badge ${badgeClass}">${escapeHtml(badgeText)}</span>
+      </div>
+
+      ${sync.error ? `<div class="sync-error-box">${escapeHtml(sync.error)}</div>` : ''}
+
+      <div>
+        <span class="field-label" style="font-size:0.76rem; margin-bottom:0.28rem;">Kode Ruang Pribadi (rahasia — simpan untuk perangkatmu sendiri)</span>
+        <div class="sync-code-box">
+          <span class="sync-code-value" id="sync-code-display">${escapeHtml(displayCode)}</span>
+          <div class="action-row" style="gap:0.3rem; flex-shrink:0;">
+            <button type="button" class="btn btn-ghost btn-xs" id="sync-btn-toggle-mask">${state.syncUiRevealed ? 'Sembunyikan' : 'Tampilkan'}</button>
+            <button type="button" class="btn btn-secondary btn-xs" id="sync-btn-copy-code">${ICONS.copy} Salin</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="action-row">
+        <button type="button" class="btn btn-primary btn-sm" id="sync-btn-copy-link">
+          ${ICONS.link} Salin Tautan Pairing 1-Klik
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="sync-btn-now" ${isBusy ? 'disabled' : ''}>
+          ${ICONS.refresh} ${isBusy ? 'Menyinkron...' : 'Sinkron Sekarang'}
+        </button>
+        <button type="button" class="btn btn-danger-ghost btn-xs" id="sync-btn-disconnect" style="margin-left:auto;">
+          Putuskan
+        </button>
+      </div>
+
+      <p class="field-hint" style="margin:0;">
+        Kirim <strong>Tautan Pairing 1-Klik</strong> ke HP (via WhatsApp/AirDrop) lalu buka — HP langsung otomatis tersambung ke rak yang sama. File PDF &amp; EPUB &gt;700 KB tetap disimpan lokal; progres baca, rak, sorotan, dan catatan ikut tersinkron.
+      </p>
+    </div>
+  `;
+
+  hostEl.querySelector('#sync-btn-toggle-mask')?.addEventListener('click', () => {
+    state.syncUiRevealed = !state.syncUiRevealed;
+    renderSyncPanel(hostEl);
+  });
+
+  hostEl.querySelector('#sync-btn-copy-code')?.addEventListener('click', () => {
+    copyTextToClipboard(sync.syncCode, 'Kode Ruang disalin ke clipboard.');
+  });
+
+  hostEl.querySelector('#sync-btn-copy-link')?.addEventListener('click', () => {
+    const pairingUrl = buildPairingUrl(sync.syncCode);
+    copyTextToClipboard(pairingUrl, 'Tautan Pairing 1-Klik disalin! Buka tautan ini di HP / MacBook.');
+  });
+
+  hostEl.querySelector('#sync-btn-now')?.addEventListener('click', async () => {
+    try {
+      await syncNow();
+      await refreshData();
+      renderCurrentView();
+      showToast('Sinkronisasi selesai — seluruh data terbaru.');
+    } catch (err) {
+      showToast(err.message || 'Gagal menyinkronkan sekarang.');
+    }
+  });
+
+  hostEl.querySelector('#sync-btn-disconnect')?.addEventListener('click', () => {
+    if (!window.confirm('Putuskan sinkronisasi di perangkat ini? Semua buku dan catatan tetap aman tersimpan secara lokal.')) return;
+    disconnectSync();
+    state.prefs = loadPrefs();
+    state.syncUiRevealed = false;
+    showToast('Sinkronisasi diputuskan. Data lokal tetap aman.');
+  });
+}
+
 function openSettingsModal() {
   showModal(`
     <div class="modal-head">
       <div>
-        <h2 class="modal-title">Pengaturan &amp; Cadangan Lokal</h2>
-        <p style="margin:0.2rem 0 0; font-size:0.84rem; color:var(--ink-muted);">Perpus Impi bekerja 100% tanpa login. Seluruh datamu tinggal aman di perangkat ini.</p>
+        <h2 class="modal-title">Pengaturan, Sinkron &amp; Cadangan</h2>
+        <p style="margin:0.2rem 0 0; font-size:0.84rem; color:var(--ink-muted);">Perpus Impi bekerja 100% tanpa login. Aktifkan Sinkron Otomatis kapan saja untuk menyambungkan HP &amp; MacBook.</p>
       </div>
       <button class="btn btn-ghost btn-icon" data-close-modal aria-label="Tutup">${ICONS.close}</button>
     </div>
 
     <div class="form-stack">
-      <div>
+      <div id="sync-panel-host"></div>
+
+      <div style="padding-top:0.85rem; border-top:1px solid var(--border);">
         <span class="field-label">Suasana Warna Utama</span>
         <div class="seg-group">
           <button class="seg-btn ${state.prefs.theme === 'paper' ? 'is-active' : ''}" data-s-theme="paper">Kertas Hangat</button>
@@ -929,7 +1220,7 @@ function openSettingsModal() {
       <div>
         <label class="field-label" for="s-gbooks-key">Google Books API Key (Opsional)</label>
         <input type="password" id="s-gbooks-key" class="input" value="${escapeHtml(state.prefs.googleBooksApiKey || '')}" placeholder="Opsional — untuk kuota pencarian Google Books yang lebih lega" />
-        <p class="field-hint">Disimpan hanya di browser perangkat ini. Wikisource, Project Gutenberg, dan Open Library tetap berfungsi tanpa API key.</p>
+        <p class="field-hint">Disimpan hanya di browser perangkat ini (tidak ikut disinkronkan). Wikisource, Project Gutenberg, dan Open Library tetap berfungsi tanpa API key.</p>
       </div>
 
       <div style="padding-top:0.85rem; border-top:1px solid var(--border);">
@@ -947,10 +1238,10 @@ function openSettingsModal() {
       </div>
 
       <div style="padding-top:0.85rem; border-top:1px solid var(--border);">
-        <span class="field-label">Cadangkan &amp; Pulihkan Data (JSON)</span>
-        <p class="field-hint" style="margin-top:0; margin-bottom:0.65rem;">Unduh seluruh daftar rak, progres baca, teks EPUB, kutipan, catatan, dan tautan kustom agar mudah dipindahkan ke perangkat lain.</p>
+        <span class="field-label">Cadangkan &amp; Pulihkan Data Manual (JSON)</span>
+        <p class="field-hint" style="margin-top:0; margin-bottom:0.65rem;">Unduh seluruh daftar rak, progres baca, teks EPUB, kutipan, catatan, dan tautan kustom sebagai arsip cadangan lokal.</p>
         <div class="action-row">
-          <button class="btn btn-primary btn-sm" id="s-export-json">${ICONS.download} Cadangkan JSON</button>
+          <button class="btn btn-secondary btn-sm" id="s-export-json">${ICONS.download} Cadangkan JSON</button>
           <button class="btn btn-secondary btn-sm" id="s-import-json">${ICONS.upload} Pulihkan JSON</button>
         </div>
       </div>
@@ -960,6 +1251,9 @@ function openSettingsModal() {
       </div>
     </div>
   `);
+
+  const syncHost = modalRootEl.querySelector('#sync-panel-host');
+  if (syncHost) renderSyncPanel(syncHost);
 
   modalRootEl.querySelector('#s-install-pwa')?.addEventListener('click', () => triggerPwaInstall());
 
@@ -1034,9 +1328,10 @@ async function handleImportedFiles(fileList) {
     try {
       showToast(`Memproses "${file.name}"...`);
       const { book, binaryBlob } = await importLocalFile(file);
-      await saveBook(book, binaryBlob);
+      const saved = await saveBook(book, binaryBlob);
+      pushBook(saved);
       nextSigs.push(fileSignature(file));
-      lastImported = book;
+      lastImported = saved;
     } catch (err) {
       showToast(err.message || `Gagal mengimpor ${file.name}`);
     }
@@ -1078,6 +1373,9 @@ backupFileInput.addEventListener('change', async () => {
     await refreshData();
     closeModal();
     renderCurrentView();
+    if (getSyncState().enabled) {
+      syncNow().catch(() => {});
+    }
     showToast(`Berhasil memulihkan ${stats.booksCount} buku & ${stats.highlightsCount} kutipan.`);
   } catch (err) {
     showToast(err.message || 'File cadangan tidak valid.');
@@ -1166,6 +1464,7 @@ function wireStaticChrome() {
   const installIcon = document.getElementById('icon-install-pwa');
   if (installIcon) installIcon.innerHTML = ICONS.download;
   document.getElementById('btn-install-pwa')?.addEventListener('click', triggerPwaInstall);
+  document.getElementById('btn-sync-status')?.addEventListener('click', openSettingsModal);
 
   document.querySelectorAll('[data-icon]').forEach((el) => {
     const iconName = el.dataset.icon;
@@ -1197,6 +1496,39 @@ async function boot() {
   registerServiceWorker();
   wireStaticChrome();
   applyTheme(state.prefs.theme);
+
+  setSyncCallbacks({
+    onStatusChange: (syncState) => {
+      updateSyncStatusUI(syncState);
+    },
+    onRemoteDataChanged: async ({ booksChanged, highlightsChanged, prefsChanged }) => {
+      if (prefsChanged) {
+        state.prefs = loadPrefs();
+        applyTheme(state.prefs.theme);
+      }
+      if (booksChanged || highlightsChanged) {
+        await refreshData();
+        renderCurrentView();
+      }
+    },
+  });
+
+  // Tangkap tautan pairing 1-klik (?sync=IMPI-...) lalu bersihkan segera dari bilah alamat
+  let pairingCodeFromUrl = '';
+  try {
+    const url = new URL(window.location.href);
+    const rawSync = url.searchParams.get('sync');
+    if (rawSync) {
+      pairingCodeFromUrl = normalizeSyncCode(rawSync);
+      url.searchParams.delete('sync');
+      const cleanSearch = url.searchParams.toString();
+      const cleanUrl = `${url.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${url.hash}`;
+      window.history.replaceState({}, document.title, cleanUrl);
+    }
+  } catch {
+    // abaikan jika URL tidak standar
+  }
+
   await initLibrary();
   const savedHandle = await getSavedFolderHandle();
   if (savedHandle) {
@@ -1205,6 +1537,23 @@ async function boot() {
   }
   await refreshData();
   renderCurrentView();
+  updateSyncStatusUI(getSyncState());
+
+  // Mulai koneksi sinkronisasi di latar belakang agar tampilan lokal langsung siap tanpa menunggu jaringan
+  if (pairingCodeFromUrl) {
+    showToast('Menghubungkan Ruang Sinkron dari tautan pairing...');
+    connectSync(pairingCodeFromUrl)
+      .then(() => {
+        state.prefs = loadPrefs();
+        showToast('Berhasil tersambung! Rak buku, progres baca, & catatan kini otomatis sinkron.');
+      })
+      .catch((err) => {
+        showToast(err.message || 'Gagal menghubungkan tautan pairing.');
+        openSettingsModal();
+      });
+  } else if (state.prefs.syncEnabled && state.prefs.syncCode) {
+    connectSync(state.prefs.syncCode).catch(() => {});
+  }
 }
 
 boot().catch((err) => {

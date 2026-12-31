@@ -1,0 +1,460 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Perpus Impi (Project: perpus-impihc)
+// ===============================================================
+//
+// Security Architecture:
+// - Silent Firebase Anonymous Auth: every valid client has request.auth != null.
+// - Capability-key isolation: users share an 80-bit "Kode Ruang Pribadi" across
+//   personal devices, hashed client-side with SHA-256 to a 64-character lowercase
+//   hex roomKey (^[0-9a-f]{64}$).
+// - Room listing (/rooms) is strictly denied (allow list: if false) and nested
+//   subcollection match blocks prevent collection-group enumeration across rooms.
+// - Hard deletes are denied everywhere; offline-first devices reconcile deletions
+//   via tombstones (deleted: true).
+// - Default-deny posture via explicit catch-all deny rule.
+//
+// Collection: /rooms/{roomKey}
+// Document ID: 64-char lowercase hex SHA-256 digest (^[0-9a-f]{64}$)
+// Operations: get, create, update (list: false, delete: false)
+// Fields (strict allowlist):
+//   - version: int (required, must equal 1)
+//   - updatedAt: string (required, 1..40 chars)
+//   - updatedByDevice: string (required, 1..64 chars)
+//   - prefs: map (required, strict allowlist):
+//       - theme: string (optional, 'paper' | 'sepia' | 'night')
+//       - fontFamily: string (optional, 'serif' | 'editorial' | 'sans')
+//       - fontSize: number (optional, 14..24)
+//       - lineHeight: number (optional, 1.4..2.2)
+//       - readingWidth: string (optional, 'narrow' | 'comfort' | 'wide')
+//       - pdfWarmFilter: bool (optional)
+//       - customLinks: list (optional, max 50 items)
+//
+// Collection: /rooms/{roomKey}/books/{bookId}
+// Document ID: string (1..128 chars)
+// Operations: get, list, create, update (delete: false)
+// Fields (strict allowlist):
+//   - id: string (required, immutable on update, must equal bookId)
+//   - updatedAt: string (required, 1..40 chars)
+//   - updatedByDevice: string (required, 1..64 chars)
+//   - deleted: bool (required; tombstone flag)
+//   - title: string (required non-empty when deleted == false; optional <= 300 chars)
+//   - author: string (optional, <= 200 chars)
+//   - language: string (optional, <= 24 chars)
+//   - format: string (required when deleted == false; 'book' | 'epub' | 'pdf' | 'external')
+//   - sourceType: string (optional, <= 64 chars)
+//   - sourceLabel: string (optional, <= 120 chars)
+//   - serviceId: string (optional, <= 64 chars)
+//   - ownership: string (optional, '' | 'purchased' | 'borrowed' | 'wishlist')
+//   - priceNote: string (optional, <= 120 chars)
+//   - externalUrl: string (optional, <= 1200 chars)
+//   - shelf: string (required when deleted == false; 'reading' | 'want' | 'finished')
+//   - coverUrl: string (optional, <= 300000 chars)
+//   - description: string (optional, <= 2500 chars)
+//   - progress: map (optional, strict allowlist):
+//       - chapterIndex: number (optional, 0..5000)
+//       - scrollRatio: number (optional, 0..1)
+//       - percent: number (optional, 0..100)
+//   - chapters: list (optional, max 250 items)
+//   - chaptersOmitted: bool (optional)
+//   - addedAt: string | null (optional, <= 40 chars when string)
+//   - lastReadAt: string | null (optional, <= 40 chars when string)
+//
+// Collection: /rooms/{roomKey}/highlights/{hlId}
+// Document ID: string (1..128 chars)
+// Operations: get, list, create, update (delete: false)
+// Fields (strict allowlist):
+//   - id: string (required, immutable on update, must equal hlId)
+//   - updatedAt: string (required, 1..40 chars)
+//   - updatedByDevice: string (required, 1..64 chars)
+//   - deleted: bool (required; tombstone flag)
+//   - bookId: string (optional, <= 128 chars)
+//   - bookTitle: string (optional, <= 300 chars)
+//   - bookAuthor: string (optional, <= 200 chars)
+//   - chapterIndex: number (optional, 0..5000)
+//   - chapterTitle: string (optional, <= 300 chars)
+//   - quote: string (required non-empty when deleted == false; optional <= 4000 chars)
+//   - note: string (optional, <= 4000 chars)
+//   - color: string (required when deleted == false; 'honey' | 'terracotta' | 'sage')
+//   - createdAt: string | null (optional, <= 40 chars when string)
+//
+// Collection: /rooms/{roomKey}/bookmarks/{bmId}
+// Document ID: string (1..128 chars)
+// Operations: get, list, create, update (delete: false)
+// Fields (strict allowlist):
+//   - id: string (required, immutable on update, must equal bmId)
+//   - updatedAt: string (required, 1..40 chars)
+//   - updatedByDevice: string (required, 1..64 chars)
+//   - deleted: bool (required; tombstone flag)
+//   - bookId: string (required non-empty when deleted == false; optional <= 128 chars)
+//   - bookTitle: string (optional, <= 300 chars)
+//   - chapterIndex: number (required when deleted == false; optional 0..5000)
+//   - chapterTitle: string (optional, <= 300 chars)
+//   - createdAt: string | null (optional, <= 40 chars when string)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Require Firebase Anonymous (or other Firebase) authentication.
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Enforce 64-char lowercase hex SHA-256 capability key format.
+    function isValidRoomKey(roomKey) {
+      return roomKey is string && roomKey.matches('^[0-9a-f]{64}$');
+    }
+
+    // Combined room authorization check.
+    function isAuthorizedRoom(roomKey) {
+      return isAuthenticated() && isValidRoomKey(roomKey);
+    }
+
+    // Enforce bounded subcollection document IDs (1..128 chars).
+    function isValidDocId(docId) {
+      return docId is string && docId.size() >= 1 && docId.size() <= 128;
+    }
+
+    // Verify map contains only allowlisted keys (prevents schema pollution).
+    function hasOnlyAllowedFields(data, allowedFields) {
+      return data.keys().hasOnly(allowedFields);
+    }
+
+    // Verify map contains all required keys.
+    function hasRequiredFields(data, requiredFields) {
+      return data.keys().hasAll(requiredFields);
+    }
+
+    // Verify non-empty bounded string.
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    // Verify bounded string (empty allowed).
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    // Verify optional bounded string field when present.
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || isBoundedString(data[field], maxLen);
+    }
+
+    // Verify optional nullable bounded string field when present.
+    function isOptionalNullableString(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             isBoundedString(data[field], maxLen);
+    }
+
+    // Verify optional numeric field (int or float) within inclusive bounds.
+    // Range checks also reject NaN and +/-Infinity.
+    function isOptionalNumberInRange(data, field, minVal, maxVal) {
+      return !(field in data) ||
+             (data[field] is number &&
+              data[field] >= minVal &&
+              data[field] <= maxVal);
+    }
+
+    // Verify optional boolean field when present.
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    // Verify optional string enum field when present.
+    function isOptionalEnum(data, field, allowedValues) {
+      return !(field in data) ||
+             (data[field] is string && data[field] in allowedValues);
+    }
+
+    // Protect document `id` field against mutation on update.
+    function isImmutableIdUnchanged() {
+      return resource != null &&
+             'id' in resource.data &&
+             request.resource.data.id == resource.data.id;
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // ===============================================================
+
+    // Validate synced reader preferences map (excludes local-only secrets like API keys).
+    function isValidPrefs(prefs) {
+      return prefs is map &&
+             prefs.keys().hasOnly([
+               'theme',
+               'fontFamily',
+               'fontSize',
+               'lineHeight',
+               'readingWidth',
+               'pdfWarmFilter',
+               'customLinks'
+             ]) &&
+             isOptionalEnum(prefs, 'theme', ['paper', 'sepia', 'night']) &&
+             isOptionalEnum(prefs, 'fontFamily', ['serif', 'editorial', 'sans']) &&
+             isOptionalNumberInRange(prefs, 'fontSize', 14, 24) &&
+             isOptionalNumberInRange(prefs, 'lineHeight', 1.4, 2.2) &&
+             isOptionalEnum(prefs, 'readingWidth', ['narrow', 'comfort', 'wide']) &&
+             isOptionalBool(prefs, 'pdfWarmFilter') &&
+             (!('customLinks' in prefs) ||
+              (prefs.customLinks is list && prefs.customLinks.size() <= 50));
+    }
+
+    // Validate /rooms/{roomKey} document.
+    function isValidRoomDoc(data) {
+      return hasOnlyAllowedFields(data, [
+               'version',
+               'updatedAt',
+               'updatedByDevice',
+               'prefs'
+             ]) &&
+             hasRequiredFields(data, [
+               'version',
+               'updatedAt',
+               'updatedByDevice',
+               'prefs'
+             ]) &&
+             data.version is int &&
+             data.version == 1 &&
+             isNonEmptyString(data.updatedAt, 40) &&
+             isNonEmptyString(data.updatedByDevice, 64) &&
+             isValidPrefs(data.prefs);
+    }
+
+    // Validate book reading progress map.
+    function isValidProgress(progress) {
+      return progress is map &&
+             progress.keys().hasOnly([
+               'chapterIndex',
+               'scrollRatio',
+               'percent'
+             ]) &&
+             isOptionalNumberInRange(progress, 'chapterIndex', 0, 5000) &&
+             isOptionalNumberInRange(progress, 'scrollRatio', 0, 1) &&
+             isOptionalNumberInRange(progress, 'percent', 0, 100);
+    }
+
+    // Validate /rooms/{roomKey}/books/{bookId} document (active and tombstone states).
+    function isValidBook(data, bookId) {
+      return hasOnlyAllowedFields(data, [
+               'id',
+               'title',
+               'author',
+               'language',
+               'format',
+               'sourceType',
+               'sourceLabel',
+               'serviceId',
+               'ownership',
+               'priceNote',
+               'externalUrl',
+               'shelf',
+               'coverUrl',
+               'description',
+               'progress',
+               'chapters',
+               'chaptersOmitted',
+               'addedAt',
+               'lastReadAt',
+               'updatedAt',
+               'updatedByDevice',
+               'deleted'
+             ]) &&
+             hasRequiredFields(data, [
+               'id',
+               'updatedAt',
+               'updatedByDevice',
+               'deleted'
+             ]) &&
+             data.id is string &&
+             data.id == bookId &&
+             isNonEmptyString(data.updatedAt, 40) &&
+             isNonEmptyString(data.updatedByDevice, 64) &&
+             data.deleted is bool &&
+             (
+               data.deleted == true || (
+                 hasRequiredFields(data, ['title', 'format', 'shelf']) &&
+                 isNonEmptyString(data.title, 300) &&
+                 data.format is string &&
+                 data.format in ['book', 'epub', 'pdf', 'external'] &&
+                 data.shelf is string &&
+                 data.shelf in ['reading', 'want', 'finished']
+               )
+             ) &&
+             isOptionalString(data, 'title', 300) &&
+             isOptionalString(data, 'author', 200) &&
+             isOptionalString(data, 'language', 24) &&
+             isOptionalEnum(data, 'format', ['book', 'epub', 'pdf', 'external']) &&
+             isOptionalString(data, 'sourceType', 64) &&
+             isOptionalString(data, 'sourceLabel', 120) &&
+             isOptionalString(data, 'serviceId', 64) &&
+             isOptionalEnum(data, 'ownership', ['', 'purchased', 'borrowed', 'wishlist']) &&
+             isOptionalString(data, 'priceNote', 120) &&
+             isOptionalString(data, 'externalUrl', 1200) &&
+             isOptionalEnum(data, 'shelf', ['reading', 'want', 'finished']) &&
+             isOptionalString(data, 'coverUrl', 300000) &&
+             isOptionalString(data, 'description', 2500) &&
+             (!('progress' in data) || isValidProgress(data.progress)) &&
+             (!('chapters' in data) ||
+              (data.chapters is list && data.chapters.size() <= 250)) &&
+             isOptionalBool(data, 'chaptersOmitted') &&
+             isOptionalNullableString(data, 'addedAt', 40) &&
+             isOptionalNullableString(data, 'lastReadAt', 40);
+    }
+
+    // Validate /rooms/{roomKey}/highlights/{hlId} document (active and tombstone states).
+    function isValidHighlight(data, hlId) {
+      return hasOnlyAllowedFields(data, [
+               'id',
+               'bookId',
+               'bookTitle',
+               'bookAuthor',
+               'chapterIndex',
+               'chapterTitle',
+               'quote',
+               'note',
+               'color',
+               'createdAt',
+               'updatedAt',
+               'updatedByDevice',
+               'deleted'
+             ]) &&
+             hasRequiredFields(data, [
+               'id',
+               'updatedAt',
+               'updatedByDevice',
+               'deleted'
+             ]) &&
+             data.id is string &&
+             data.id == hlId &&
+             isNonEmptyString(data.updatedAt, 40) &&
+             isNonEmptyString(data.updatedByDevice, 64) &&
+             data.deleted is bool &&
+             (
+               data.deleted == true || (
+                 hasRequiredFields(data, ['quote', 'color']) &&
+                 isNonEmptyString(data.quote, 4000) &&
+                 data.color is string &&
+                 data.color in ['honey', 'terracotta', 'sage']
+               )
+             ) &&
+             isOptionalString(data, 'bookId', 128) &&
+             isOptionalString(data, 'bookTitle', 300) &&
+             isOptionalString(data, 'bookAuthor', 200) &&
+             isOptionalNumberInRange(data, 'chapterIndex', 0, 5000) &&
+             isOptionalString(data, 'chapterTitle', 300) &&
+             isOptionalString(data, 'quote', 4000) &&
+             isOptionalString(data, 'note', 4000) &&
+             isOptionalEnum(data, 'color', ['honey', 'terracotta', 'sage']) &&
+             isOptionalNullableString(data, 'createdAt', 40);
+    }
+
+    // Validate /rooms/{roomKey}/bookmarks/{bmId} document (active and tombstone states).
+    function isValidBookmark(data, bmId) {
+      return hasOnlyAllowedFields(data, [
+               'id',
+               'bookId',
+               'bookTitle',
+               'chapterIndex',
+               'chapterTitle',
+               'createdAt',
+               'updatedAt',
+               'updatedByDevice',
+               'deleted'
+             ]) &&
+             hasRequiredFields(data, [
+               'id',
+               'updatedAt',
+               'updatedByDevice',
+               'deleted'
+             ]) &&
+             data.id is string &&
+             data.id == bmId &&
+             isNonEmptyString(data.updatedAt, 40) &&
+             isNonEmptyString(data.updatedByDevice, 64) &&
+             data.deleted is bool &&
+             (
+               data.deleted == true || (
+                 hasRequiredFields(data, ['bookId', 'chapterIndex']) &&
+                 isNonEmptyString(data.bookId, 128) &&
+                 data.chapterIndex is number &&
+                 data.chapterIndex >= 0 &&
+                 data.chapterIndex <= 5000
+               )
+             ) &&
+             isOptionalString(data, 'bookId', 128) &&
+             isOptionalString(data, 'bookTitle', 300) &&
+             isOptionalNumberInRange(data, 'chapterIndex', 0, 5000) &&
+             isOptionalString(data, 'chapterTitle', 300) &&
+             isOptionalNullableString(data, 'createdAt', 40);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /rooms/{roomKey} {
+      // Capability-key room document: direct get only; listing rooms is strictly denied.
+      allow get: if isAuthorizedRoom(roomKey);
+      allow list: if false;
+      allow create: if isAuthorizedRoom(roomKey) &&
+                       isValidRoomDoc(request.resource.data);
+      allow update: if isAuthorizedRoom(roomKey) &&
+                       isValidRoomDoc(request.resource.data);
+      allow delete: if false;
+
+      match /books/{bookId} {
+        // Note: `list` checks roomKey only (not bookId) so unfiltered collection
+        // queries / onSnapshot listeners under a known roomKey succeed cleanly.
+        allow get: if isAuthorizedRoom(roomKey) && isValidDocId(bookId);
+        allow list: if isAuthorizedRoom(roomKey);
+        allow create: if isAuthorizedRoom(roomKey) &&
+                         isValidDocId(bookId) &&
+                         isValidBook(request.resource.data, bookId);
+        allow update: if isAuthorizedRoom(roomKey) &&
+                         isValidDocId(bookId) &&
+                         isValidBook(request.resource.data, bookId) &&
+                         isImmutableIdUnchanged();
+        allow delete: if false;
+      }
+
+      match /highlights/{hlId} {
+        allow get: if isAuthorizedRoom(roomKey) && isValidDocId(hlId);
+        allow list: if isAuthorizedRoom(roomKey);
+        allow create: if isAuthorizedRoom(roomKey) &&
+                         isValidDocId(hlId) &&
+                         isValidHighlight(request.resource.data, hlId);
+        allow update: if isAuthorizedRoom(roomKey) &&
+                         isValidDocId(hlId) &&
+                         isValidHighlight(request.resource.data, hlId) &&
+                         isImmutableIdUnchanged();
+        allow delete: if false;
+      }
+
+      match /bookmarks/{bmId} {
+        allow get: if isAuthorizedRoom(roomKey) && isValidDocId(bmId);
+        allow list: if isAuthorizedRoom(roomKey);
+        allow create: if isAuthorizedRoom(roomKey) &&
+                         isValidDocId(bmId) &&
+                         isValidBookmark(request.resource.data, bmId);
+        allow update: if isAuthorizedRoom(roomKey) &&
+                         isValidDocId(bmId) &&
+                         isValidBookmark(request.resource.data, bmId) &&
+                         isImmutableIdUnchanged();
+        allow delete: if false;
+      }
+    }
+
+    // Explicit default-deny catch-all for any other path.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

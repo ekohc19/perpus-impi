@@ -8,6 +8,16 @@ const DB_NAME = 'PerpusImpiDB';
 const DB_VERSION = 2;
 const PREFS_KEY = 'perpus_impi_prefs_v1';
 
+export const SYNCABLE_PREF_KEYS = [
+  'theme',
+  'fontFamily',
+  'fontSize',
+  'lineHeight',
+  'readingWidth',
+  'pdfWarmFilter',
+  'customLinks',
+];
+
 export const DEFAULT_PREFS = {
   theme: 'paper',        // 'paper' | 'sepia' | 'night'
   fontFamily: 'serif',   // 'serif' | 'editorial' | 'sans'
@@ -20,6 +30,11 @@ export const DEFAULT_PREFS = {
   importedSignatures: [], // Jejak file yang sudah diimpor agar pindai folder tidak duplikat
   watchFolderName: '',
   seeded: false,
+  syncEnabled: false,
+  syncCode: '',
+  deviceId: '',
+  lastSyncedAt: '',
+  prefsUpdatedAt: '',
 };
 
 let dbPromise = null;
@@ -81,14 +96,33 @@ export function loadPrefs() {
   }
 }
 
-export function savePrefs(partial) {
-  const next = { ...loadPrefs(), ...partial };
+export function savePrefs(partial, options = {}) {
+  const prev = loadPrefs();
+  const next = { ...prev, ...partial };
+  if (!options.fromSync) {
+    const touchesSyncable = Object.keys(partial || {}).some((k) => SYNCABLE_PREF_KEYS.includes(k));
+    if (touchesSyncable) {
+      next.prefsUpdatedAt = new Date().toISOString();
+    }
+  }
   try {
     localStorage.setItem(PREFS_KEY, JSON.stringify(next));
   } catch {
     // ignore storage quota edge cases
   }
   return next;
+}
+
+export function getOrCreateDeviceId() {
+  const prefs = loadPrefs();
+  if (prefs.deviceId) return prefs.deviceId;
+  const randomPart =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 14)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  const deviceId = `dev-${randomPart}`;
+  savePrefs({ deviceId }, { fromSync: true });
+  return deviceId;
 }
 
 export async function saveMetaValue(key, value) {
@@ -112,6 +146,36 @@ export async function deleteMetaValue(key) {
   await txDone(tx);
 }
 
+export async function getSyncTombstones() {
+  const saved = await getMetaValue('sync_tombstones');
+  return {
+    books: { ...(saved?.books || {}) },
+    highlights: { ...(saved?.highlights || {}) },
+    bookmarks: { ...(saved?.bookmarks || {}) },
+  };
+}
+
+export async function recordSyncTombstone(collectionName, id, deletedAt = new Date().toISOString()) {
+  if (!id) return deletedAt;
+  const all = await getSyncTombstones();
+  if (!all[collectionName]) all[collectionName] = {};
+  const existing = all[collectionName][id];
+  if (!existing || deletedAt > existing) {
+    all[collectionName][id] = deletedAt;
+    await saveMetaValue('sync_tombstones', all);
+  }
+  return all[collectionName][id];
+}
+
+export async function clearSyncTombstone(collectionName, id) {
+  if (!id) return;
+  const all = await getSyncTombstones();
+  if (all[collectionName] && Object.prototype.hasOwnProperty.call(all[collectionName], id)) {
+    delete all[collectionName][id];
+    await saveMetaValue('sync_tombstones', all);
+  }
+}
+
 export async function initLibrary() {
   const db = await openDB();
   const prefs = loadPrefs();
@@ -121,7 +185,10 @@ export async function initLibrary() {
     const tx = db.transaction(['books', 'highlights'], 'readwrite');
     const bookStore = tx.objectStore('books');
     for (const book of STARTER_BOOKS) {
-      bookStore.put(book);
+      bookStore.put({
+        ...book,
+        updatedAt: book.updatedAt || book.lastReadAt || book.addedAt || '2026-12-30T10:00:00Z',
+      });
     }
     tx.objectStore('highlights').put({
       id: 'hl-welcome-1',
@@ -134,9 +201,10 @@ export async function initLibrary() {
       note: 'Pengingat kecil mengapa ruang baca pribadi itu penting.',
       color: 'honey',
       createdAt: '2026-12-30T18:15:00Z',
+      updatedAt: '2026-12-30T18:15:00Z',
     });
     await txDone(tx);
-    savePrefs({ seeded: true });
+    savePrefs({ seeded: true }, { fromSync: true });
   }
   return getAllBooks();
 }
@@ -158,16 +226,23 @@ export async function getBook(id) {
   return reqPromise(tx.objectStore('books').get(id));
 }
 
-export async function saveBook(book, binaryBlob = null) {
+export async function saveBook(book, binaryBlob = null, options = {}) {
   const db = await openDB();
+  const record = {
+    ...book,
+    updatedAt: options.fromSync
+      ? (book.updatedAt || book.lastReadAt || book.addedAt || new Date().toISOString())
+      : new Date().toISOString(),
+  };
   const stores = binaryBlob ? ['books', 'files'] : ['books'];
   const tx = db.transaction(stores, 'readwrite');
-  tx.objectStore('books').put(book);
+  tx.objectStore('books').put(record);
   if (binaryBlob) {
-    tx.objectStore('files').put({ id: book.id, blob: binaryBlob, mimeType: binaryBlob.type || 'application/octet-stream' });
+    tx.objectStore('files').put({ id: record.id, blob: binaryBlob, mimeType: binaryBlob.type || 'application/octet-stream' });
   }
   await txDone(tx);
-  return book;
+  await clearSyncTombstone('books', record.id);
+  return record;
 }
 
 export async function getBookFile(id) {
@@ -176,7 +251,7 @@ export async function getBookFile(id) {
   return reqPromise(tx.objectStore('files').get(id));
 }
 
-export async function deleteBook(id) {
+export async function deleteBook(id, options = {}) {
   const db = await openDB();
   const tx = db.transaction(['books', 'files', 'highlights', 'bookmarks'], 'readwrite');
   tx.objectStore('books').delete(id);
@@ -191,6 +266,13 @@ export async function deleteBook(id) {
   for (const key of bms) tx.objectStore('bookmarks').delete(key);
 
   await txDone(tx);
+
+  const deletedAt = options.deletedAt || new Date().toISOString();
+  await recordSyncTombstone('books', id, deletedAt);
+  for (const hlId of hls) await recordSyncTombstone('highlights', hlId, deletedAt);
+  for (const bmId of bms) await recordSyncTombstone('bookmarks', bmId, deletedAt);
+
+  return { deletedAt, deletedHighlightIds: hls, deletedBookmarkIds: bms };
 }
 
 export async function getHighlights(bookId = null) {
@@ -203,19 +285,29 @@ export async function getHighlights(bookId = null) {
   return items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
-export async function saveHighlight(highlight) {
+export async function saveHighlight(highlight, options = {}) {
   const db = await openDB();
+  const record = {
+    ...highlight,
+    updatedAt: options.fromSync
+      ? (highlight.updatedAt || highlight.createdAt || new Date().toISOString())
+      : new Date().toISOString(),
+  };
   const tx = db.transaction('highlights', 'readwrite');
-  tx.objectStore('highlights').put(highlight);
+  tx.objectStore('highlights').put(record);
   await txDone(tx);
-  return highlight;
+  await clearSyncTombstone('highlights', record.id);
+  return record;
 }
 
-export async function deleteHighlight(id) {
+export async function deleteHighlight(id, options = {}) {
   const db = await openDB();
   const tx = db.transaction('highlights', 'readwrite');
   tx.objectStore('highlights').delete(id);
   await txDone(tx);
+  const deletedAt = options.deletedAt || new Date().toISOString();
+  await recordSyncTombstone('highlights', id, deletedAt);
+  return deletedAt;
 }
 
 export async function getBookmarks(bookId = null) {
@@ -228,19 +320,29 @@ export async function getBookmarks(bookId = null) {
   return items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
-export async function saveBookmark(bookmark) {
+export async function saveBookmark(bookmark, options = {}) {
   const db = await openDB();
+  const record = {
+    ...bookmark,
+    updatedAt: options.fromSync
+      ? (bookmark.updatedAt || bookmark.createdAt || new Date().toISOString())
+      : new Date().toISOString(),
+  };
   const tx = db.transaction('bookmarks', 'readwrite');
-  tx.objectStore('bookmarks').put(bookmark);
+  tx.objectStore('bookmarks').put(record);
   await txDone(tx);
-  return bookmark;
+  await clearSyncTombstone('bookmarks', record.id);
+  return record;
 }
 
-export async function deleteBookmark(id) {
+export async function deleteBookmark(id, options = {}) {
   const db = await openDB();
   const tx = db.transaction('bookmarks', 'readwrite');
   tx.objectStore('bookmarks').delete(id);
   await txDone(tx);
+  const deletedAt = options.deletedAt || new Date().toISOString();
+  await recordSyncTombstone('bookmarks', id, deletedAt);
+  return deletedAt;
 }
 
 export async function exportBackupJSON() {
@@ -250,11 +352,13 @@ export async function exportBackupJSON() {
     getBookmarks(),
   ]);
   const prefs = loadPrefs();
+  // Jangan sertakan kode sinkron rahasia & deviceId lokal di file cadangan JSON biasa
+  const safePrefs = { ...prefs, syncCode: '', syncEnabled: false, deviceId: '' };
   return {
     app: 'Perpus Impi',
     version: 1,
     exportedAt: new Date().toISOString(),
-    prefs,
+    prefs: safePrefs,
     books,
     highlights,
     bookmarks,
@@ -265,14 +369,23 @@ export async function importBackupJSON(payload) {
   if (!payload || payload.app !== 'Perpus Impi' || !Array.isArray(payload.books)) {
     throw new Error('File cadangan bukan format Perpus Impi yang valid.');
   }
+  const now = new Date().toISOString();
   const db = await openDB();
   const tx = db.transaction(['books', 'highlights', 'bookmarks'], 'readwrite');
-  for (const b of payload.books) tx.objectStore('books').put(b);
-  for (const h of payload.highlights || []) tx.objectStore('highlights').put(h);
-  for (const m of payload.bookmarks || []) tx.objectStore('bookmarks').put(m);
+  for (const b of payload.books) tx.objectStore('books').put({ ...b, updatedAt: b.updatedAt || now });
+  for (const h of payload.highlights || []) tx.objectStore('highlights').put({ ...h, updatedAt: h.updatedAt || now });
+  for (const m of payload.bookmarks || []) tx.objectStore('bookmarks').put({ ...m, updatedAt: m.updatedAt || now });
   await txDone(tx);
   if (payload.prefs) {
-    savePrefs({ ...payload.prefs, seeded: true });
+    const current = loadPrefs();
+    savePrefs({
+      ...payload.prefs,
+      seeded: true,
+      syncEnabled: current.syncEnabled,
+      syncCode: current.syncCode,
+      deviceId: current.deviceId,
+      lastSyncedAt: current.lastSyncedAt,
+    });
   }
   return {
     booksCount: payload.books.length,

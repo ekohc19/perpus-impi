@@ -15,11 +15,28 @@ import {
 } from '../lib/db.js';
 
 export class ReaderController {
-  constructor(overlayEl, { getPrefs, updatePrefs, onBookUpdated, onClose, showToast }) {
+  constructor(
+    overlayEl,
+    {
+      getPrefs,
+      updatePrefs,
+      onBookUpdated,
+      onHighlightSaved,
+      onHighlightDeleted,
+      onBookmarkSaved,
+      onBookmarkDeleted,
+      onClose,
+      showToast,
+    }
+  ) {
     this.overlay = overlayEl;
     this.getPrefs = getPrefs;
     this.updatePrefs = updatePrefs;
     this.onBookUpdated = onBookUpdated;
+    this.onHighlightSaved = onHighlightSaved || (() => {});
+    this.onHighlightDeleted = onHighlightDeleted || (() => {});
+    this.onBookmarkSaved = onBookmarkSaved || (() => {});
+    this.onBookmarkDeleted = onBookmarkDeleted || (() => {});
     this.onClose = onClose;
     this.showToast = showToast;
 
@@ -55,8 +72,8 @@ export class ReaderController {
 
     this.book.lastReadAt = new Date().toISOString();
     if (this.book.shelf === 'want') this.book.shelf = 'reading';
-    await saveBook(this.book);
-    this.onBookUpdated(this.book);
+    this.book = await saveBook(this.book);
+    this.onBookUpdated(this.book, { debounced: false });
 
     this.overlay.classList.remove('is-hidden', 'is-zen');
     document.body.style.overflow = 'hidden';
@@ -182,8 +199,8 @@ export class ReaderController {
       const percent = Number(slider.value);
       this.book.progress = { chapterIndex: 0, scrollRatio: percent / 100, percent };
       if (percent >= 100) this.book.shelf = 'finished';
-      await saveBook(this.book);
-      this.onBookUpdated(this.book);
+      this.book = await saveBook(this.book);
+      this.onBookUpdated(this.book, { debounced: false });
       this.showToast(`Progres PDF disimpan (${percent}%).`);
     });
 
@@ -197,7 +214,18 @@ export class ReaderController {
   _renderTextReader(restoreScroll = false) {
     const prefs = this.getPrefs();
     const chapters = this.book.chapters || [];
-    const current = chapters[this.chapterIndex] || { title: this.book.title, html: '<p>Isi buku kosong.</p>' };
+    const current =
+      chapters[this.chapterIndex] ||
+      (this.book.chaptersOmitted
+        ? {
+            title: this.book.title,
+            html: `
+              <h2>${escapeHtml(this.book.title)}</h2>
+              <p>Buku ini disinkronkan dari perangkat lainmu, tetapi ukuran naskah EPUB-nya melebihi batas dokumen cloud (&gt;700 KB) sehingga hanya <strong>progres baca (${Math.round(this.book.progress?.percent || 0)}%), rak, sorotan, dan penanda</strong> yang disinkronkan otomatis.</p>
+              <p>Untuk membaca isi halamannya langsung di perangkat ini, unggah berkas EPUB aslinya lewat tombol <strong>Unggah</strong> — seluruh catatan dan progres bacamu tetap tersimpan.</p>
+            `,
+          }
+        : { title: this.book.title, html: '<p>Isi buku kosong.</p>' });
     const isBookmarked = this.bookmarks.some((b) => b.chapterIndex === this.chapterIndex);
     const totalChapters = Math.max(1, chapters.length);
     const basePercent = Math.round(((this.chapterIndex + 0.5) / totalChapters) * 100);
@@ -273,8 +301,8 @@ export class ReaderController {
       } else {
         this.book.shelf = 'finished';
         this.book.progress = { chapterIndex: this.chapterIndex, scrollRatio: 1, percent: 100 };
-        await saveBook(this.book);
-        this.onBookUpdated(this.book);
+        this.book = await saveBook(this.book);
+        this.onBookUpdated(this.book, { debounced: false });
         this.showToast(`Selamat! "${this.book.title}" ditandai selesai dibaca.`);
       }
     });
@@ -291,6 +319,7 @@ export class ReaderController {
 
     stage.addEventListener('scroll', () => {
       this._hideSelectionBar();
+      if (chapters.length === 0) return;
       const maxScroll = Math.max(1, stage.scrollHeight - stage.clientHeight);
       const ratio = Math.min(1, Math.max(0, stage.scrollTop / maxScroll));
       const overallPct = Math.min(100, Math.round(((this.chapterIndex + ratio) / totalChapters) * 100));
@@ -302,8 +331,8 @@ export class ReaderController {
         if (!this.book) return;
         this.book.progress = { chapterIndex: this.chapterIndex, scrollRatio: ratio, percent: overallPct };
         this.book.lastReadAt = new Date().toISOString();
-        await saveBook(this.book);
-        this.onBookUpdated(this.book);
+        this.book = await saveBook(this.book);
+        this.onBookUpdated(this.book, { debounced: true });
       }, 350);
     });
 
@@ -439,8 +468,9 @@ export class ReaderController {
       createdAt: new Date().toISOString(),
     };
 
-    await saveHighlight(hl);
-    this.highlights.unshift(hl);
+    const savedHl = await saveHighlight(hl);
+    this.highlights.unshift(savedHl);
+    this.onHighlightSaved(savedHl);
     window.getSelection()?.removeAllRanges();
     this._hideSelectionBar();
     this._renderTextReader(true);
@@ -451,29 +481,33 @@ export class ReaderController {
     const quote = window.prompt('Tulis kutipan penting dari buku ini:', '');
     if (!quote || !quote.trim()) return;
     const note = window.prompt('Catatan / halaman (opsional):', '') || '';
+    const ch = this.book.chapters?.[this.chapterIndex];
     const hl = {
       id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       bookId: this.book.id,
       bookTitle: this.book.title,
       bookAuthor: this.book.author || '',
-      chapterIndex: 0,
-      chapterTitle: 'Dokumen PDF',
+      chapterIndex: this.book.format === 'pdf' ? 0 : this.chapterIndex,
+      chapterTitle: this.book.format === 'pdf' ? 'Dokumen PDF' : (ch?.title || this.book.title),
       quote: quote.trim(),
       note: note.trim(),
       color: 'honey',
       createdAt: new Date().toISOString(),
     };
-    await saveHighlight(hl);
-    this.highlights.unshift(hl);
-    this._renderPdfReader();
+    const savedHl = await saveHighlight(hl);
+    this.highlights.unshift(savedHl);
+    this.onHighlightSaved(savedHl);
+    if (this.book.format === 'pdf') this._renderPdfReader();
+    else this._renderTextReader(true);
     this.showToast('Kutipan ditambahkan ke Jurnal Catatan.');
   }
 
   async _toggleBookmark() {
     const existing = this.bookmarks.find((b) => b.chapterIndex === this.chapterIndex);
     if (existing) {
-      await deleteBookmark(existing.id);
+      const deletedAt = await deleteBookmark(existing.id);
       this.bookmarks = this.bookmarks.filter((b) => b.id !== existing.id);
+      this.onBookmarkDeleted(existing.id, deletedAt);
       this.showToast('Penanda halaman dihapus.');
     } else {
       const ch = this.book.chapters?.[this.chapterIndex];
@@ -485,8 +519,9 @@ export class ReaderController {
         chapterTitle: ch?.title || `Bagian ${this.chapterIndex + 1}`,
         createdAt: new Date().toISOString(),
       };
-      await saveBookmark(bm);
-      this.bookmarks.unshift(bm);
+      const savedBm = await saveBookmark(bm);
+      this.bookmarks.unshift(savedBm);
+      this.onBookmarkSaved(savedBm);
       this.showToast('Halaman ditandai dengan pembatas buku.');
     }
     const btn = this.overlay.querySelector('#reader-btn-bookmark');
@@ -511,8 +546,8 @@ export class ReaderController {
     const percent = Math.round((idx / total) * 100);
     this.book.progress = { chapterIndex: idx, scrollRatio: 0, percent };
     this.book.lastReadAt = new Date().toISOString();
-    await saveBook(this.book);
-    this.onBookUpdated(this.book);
+    this.book = await saveBook(this.book);
+    this.onBookUpdated(this.book, { debounced: false });
     this.activePopover = null;
     this._renderTextReader(false);
   }
@@ -696,8 +731,9 @@ export class ReaderController {
       host.querySelectorAll('[data-del-hl]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const id = btn.dataset.delHl;
-          await deleteHighlight(id);
+          const deletedAt = await deleteHighlight(id);
           this.highlights = this.highlights.filter((h) => h.id !== id);
+          this.onHighlightDeleted(id, deletedAt);
           if (this.book.format === 'pdf') this._renderPdfReader();
           else this._renderTextReader(true);
           this.showToast('Kutipan dihapus.');
