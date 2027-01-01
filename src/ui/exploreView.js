@@ -1,9 +1,9 @@
 // Tampilan Jelajah Katalog — Akses buku gratis (Wikisource ID, Gutenberg, Open Library, Google Books),
-// pilihan ringkasan populer BacaApps (bacaapps.id), sekaligus jembatan langsung ke 7 layanan akunmu.
+// pilihan ringkasan populer BacaApps (bacaapps.id), sekaligus jembatan langsung ke layanan akunmu & toko bebas DRM.
 
 import { ICONS, escapeHtml, renderCoverMarkup } from './icons.js';
 import { CURATED_DISCOVERY, BACAAPPS_CATALOG } from '../data/starterBooks.js';
-import { FREE_CATALOG_SOURCES, PAID_SERVICES, getServiceById } from '../data/providers.js';
+import { FREE_CATALOG_SOURCES, ALL_STORE_SERVICES, getServiceById } from '../data/providers.js';
 import {
   searchWikisourceID,
   searchGutenberg,
@@ -104,9 +104,9 @@ export function renderExploreView(container, state, handlers) {
       <div class="empty-state" style="margin-bottom:1.25rem; text-align:left;">
         <h3>Pencarian daring sedang terbatas</h3>
         <p style="margin-bottom:0.85rem;">${escapeHtml(exploreError)}</p>
-        <p style="margin:0 0 0.85rem; font-size:0.86rem;">Kamu tetap bisa langsung mencari <strong>"${escapeHtml(exploreQuery)}"</strong> di 7 layanan akunmu:</p>
+        <p style="margin:0 0 0.85rem; font-size:0.86rem;">Kamu tetap bisa langsung mencari <strong>"${escapeHtml(exploreQuery)}"</strong> di layanan akunmu &amp; toko bebas DRM:</p>
         <div class="action-row">
-          ${PAID_SERVICES.map((svc) => `
+          ${ALL_STORE_SERVICES.map((svc) => `
             <a class="btn btn-secondary btn-xs" href="${escapeHtml(svc.searchUrl(exploreQuery))}" target="_blank" rel="noopener noreferrer">
               ${ICONS.external} ${escapeHtml(svc.shortName)}
             </a>
@@ -118,10 +118,10 @@ export function renderExploreView(container, state, handlers) {
     ${!exploreLoading && items.length === 0 && !exploreError ? `
       <div class="empty-state">
         <h3>Belum menemukan judul yang cocok di daftar kurasi</h3>
-        <p>Langsung cari <strong>"${escapeHtml(exploreQuery)}"</strong> di katalog penuh BacaApps (800+ ringkasan) atau layanan akunmu lainnya:</p>
+        <p>Langsung cari <strong>"${escapeHtml(exploreQuery)}"</strong> di katalog penuh BacaApps (800+ ringkasan), layanan akunmu, atau toko bebas DRM:</p>
         ${hasSearched ? `
           <div class="action-row" style="justify-content:center; margin-top:1rem;">
-            ${PAID_SERVICES.map((svc) => `
+            ${ALL_STORE_SERVICES.map((svc) => `
               <a class="btn ${svc.id === 'bacaapps' ? 'btn-primary' : 'btn-secondary'} btn-xs" href="${escapeHtml(svc.searchUrl(exploreQuery))}" target="_blank" rel="noopener noreferrer">
                 ${ICONS.external} ${escapeHtml(svc.shortName)}
               </a>

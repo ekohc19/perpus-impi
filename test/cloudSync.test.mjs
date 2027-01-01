@@ -23,7 +23,13 @@ import {
   getFileExtBadge,
   formatFileSize,
 } from '../src/lib/gdriveClient.js';
-import { getServiceById } from '../src/data/providers.js';
+import {
+  PAID_SERVICES,
+  DRM_FREE_SERVICES,
+  ALL_STORE_SERVICES,
+  DRM_FREE_QUICK_PRESETS,
+  getServiceById,
+} from '../src/data/providers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -167,4 +173,18 @@ assert.ok(rulesText.includes('allow list: if false;'));
 assert.ok(rulesText.includes("'driveFileId'"));
 assert.ok(rulesText.includes("'driveFileName'"));
 
-console.log('✓ Semua uji otomatis cloudSync.js, gdriveClient.js, precache sw.js, dan firestore.rules lulus!');
+// 9. Verifikasi toko DRM-free, ALL_STORE_SERVICES, dan preset shortcut kustom
+assert.ok(DRM_FREE_SERVICES.length >= 5, 'Harus memiliki minimal 5 toko DRM-free');
+assert.equal(ALL_STORE_SERVICES.length, PAID_SERVICES.length + DRM_FREE_SERVICES.length);
+for (const svc of DRM_FREE_SERVICES) {
+  assert.equal(svc.drmFree, true, `${svc.id} harus bertanda drmFree: true`);
+  assert.ok(svc.homeUrl.startsWith('https://'), `${svc.id} homeUrl harus https`);
+  assert.ok(svc.searchUrl('Atomic Habits').startsWith('https://'), `${svc.id} searchUrl harus https`);
+  assert.equal(getServiceById(svc.id)?.id, svc.id, `getServiceById harus mengenali ${svc.id}`);
+}
+assert.ok(DRM_FREE_QUICK_PRESETS.length >= 4, 'Harus memiliki preset cepat untuk modal +');
+for (const preset of DRM_FREE_QUICK_PRESETS) {
+  assert.ok(preset.name && preset.url.startsWith('https://'));
+}
+
+console.log('✓ Semua uji otomatis cloudSync.js, gdriveClient.js, toko DRM-free, precache sw.js, dan firestore.rules lulus!');

@@ -50,7 +50,13 @@ import {
   fileSignature,
 } from './lib/folderWatcher.js';
 import { fetchWikisourceFullBook, importGutenbergBook } from './lib/catalogApi.js';
-import { PAID_SERVICES, getServiceById } from './data/providers.js';
+import {
+  PAID_SERVICES,
+  DRM_FREE_SERVICES,
+  ALL_STORE_SERVICES,
+  DRM_FREE_QUICK_PRESETS,
+  getServiceById,
+} from './data/providers.js';
 import { ICONS, escapeHtml } from './ui/icons.js';
 import { openGoogleDriveModal } from './ui/gdriveModal.js';
 import { renderLibraryView } from './ui/libraryView.js';
@@ -167,6 +173,19 @@ function setActiveNav(view) {
 // ============================================================================
 // Smart Store Launcher & Return-from-Store Flow
 // ============================================================================
+function normalizeCustomUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withProto);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.href.replace(/%7Bq%7D/gi, '{q}');
+  } catch {
+    return '';
+  }
+}
+
 function launchStore(serviceId, queryTitle = '', mode = 'search', customUrl = '') {
   const svc = getServiceById(serviceId);
   if (!svc) return;
@@ -183,6 +202,7 @@ function launchStore(serviceId, queryTitle = '', mode = 'search', customUrl = ''
     serviceId: svc.id,
     serviceName: svc.name,
     serviceShortName: svc.shortName,
+    isDrmFree: Boolean(svc.drmFree),
     queryTitle: trimmed,
     targetUrl,
     launchedAt: Date.now(),
@@ -190,7 +210,40 @@ function launchStore(serviceId, queryTitle = '', mode = 'search', customUrl = ''
   };
 
   window.open(targetUrl, '_blank', 'noopener,noreferrer');
-  showToast(`Membuka ${svc.name}. Saat kembali ke Perpus Impi, kartu pencatatan otomatis sudah siap.`);
+  showToast(
+    svc.drmFree
+      ? `Membuka ${svc.name} (bebas DRM). Setelah unduh EPUB/PDF, kembali ke Perpus Impi untuk langsung membacanya.`
+      : `Membuka ${svc.name}. Saat kembali ke Perpus Impi, kartu pencatatan otomatis sudah siap.`
+  );
+  renderCurrentView();
+}
+
+function launchCustomLink(linkId, queryTitle = '') {
+  const link = (state.prefs.customLinks || []).find((l) => l.id === linkId);
+  if (!link) return;
+  const trimmed = (queryTitle || '').trim();
+  const rawUrl = /(\{q\}|%7Bq%7D)/i.test(link.url)
+    ? link.url.replace(/\{q\}|%7Bq%7D/gi, encodeURIComponent(trimmed))
+    : link.url;
+  const safeUrl = normalizeCustomUrl(rawUrl);
+  if (!safeUrl) {
+    showToast('URL shortcut tidak valid.');
+    return;
+  }
+
+  state.pendingStoreVisit = {
+    serviceId: link.id,
+    serviceName: link.name,
+    serviceShortName: link.name,
+    isDrmFree: /drm[- ]?free|epub|pdf|kreator|indie|gratis/i.test(link.category || ''),
+    queryTitle: trimmed,
+    targetUrl: safeUrl,
+    launchedAt: Date.now(),
+    notifiedReturn: false,
+  };
+
+  window.open(safeUrl, '_blank', 'noopener,noreferrer');
+  showToast(`Membuka ${link.name}. Saat kembali ke Perpus Impi, kamu bisa langsung impor file atau catat bukunya.`);
   renderCurrentView();
 }
 
@@ -198,6 +251,8 @@ async function confirmStoreReturn(kind, { title, author, priceNote }) {
   const visit = state.pendingStoreVisit;
   if (!visit || !title) return;
   const svc = getServiceById(visit.serviceId);
+  const serviceDisplayName = svc ? svc.name : (visit.serviceName || 'Layanan Digital');
+  const serviceShort = svc ? svc.shortName : (visit.serviceShortName || 'Eksternal');
   const isBorrow = visit.serviceId === 'ipusnas';
   const ownership = kind === 'wishlist' ? 'wishlist' : (isBorrow ? 'borrowed' : 'purchased');
   const shelf = kind === 'wishlist' ? 'want' : 'reading';
@@ -206,11 +261,11 @@ async function confirmStoreReturn(kind, { title, author, priceNote }) {
   const book = {
     id: `ext-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title,
-    author: author || `Koleksi ${svc ? svc.shortName : 'Eksternal'}`,
+    author: author || `Koleksi ${serviceShort}`,
     language: 'id',
     format: 'external',
     sourceType: 'paid-hub',
-    sourceLabel: svc ? svc.name : 'Layanan Berbayar',
+    sourceLabel: serviceDisplayName,
     serviceId: visit.serviceId,
     ownership,
     priceNote: priceNote || '',
@@ -219,10 +274,10 @@ async function confirmStoreReturn(kind, { title, author, priceNote }) {
     coverUrl: '',
     description:
       ownership === 'wishlist'
-        ? `Disimpan ke Wishlist untuk dibeli di ${svc ? svc.name : 'layanan digital'}.`
+        ? `Disimpan ke Wishlist untuk dibeli di ${serviceDisplayName}.`
         : ownership === 'borrowed'
-          ? `Dipinjam melalui ${svc ? svc.name : 'perpustakaan digital'}${priceNote ? ` (${priceNote})` : ''}.`
-          : `Sudah dibeli di ${svc ? svc.name : 'toko digital'}${priceNote ? ` (${priceNote})` : ''}.`,
+          ? `Dipinjam melalui ${serviceDisplayName}${priceNote ? ` (${priceNote})` : ''}.`
+          : `Sudah dibeli di ${serviceDisplayName}${priceNote ? ` (${priceNote})` : ''}.`,
     progress: { chapterIndex: 0, scrollRatio: 0, percent: 0 },
     addedAt: now,
     lastReadAt: now,
@@ -236,8 +291,8 @@ async function confirmStoreReturn(kind, { title, author, priceNote }) {
   setActiveNav('library');
   showToast(
     ownership === 'wishlist'
-      ? `"${title}" disimpan ke Wishlist (${svc?.shortName || 'Layanan'}).`
-      : `"${title}" masuk Rak Buku (${ownership === 'borrowed' ? 'Dipinjam' : 'Dibeli'} di ${svc?.shortName || 'Layanan'})!`
+      ? `"${title}" disimpan ke Wishlist (${serviceShort}).`
+      : `"${title}" masuk Rak Buku (${ownership === 'borrowed' ? 'Dipinjam' : 'Dibeli'} di ${serviceShort})!`
   );
 }
 
@@ -372,6 +427,8 @@ window.addEventListener('focus', onUserReturnToApp);
 // ============================================================================
 const sharedLauncherHandlers = {
   onLaunchStore: (serviceId, queryTitle, mode = 'search') => launchStore(serviceId, queryTitle, mode),
+  onLaunchCustomLink: (linkId, queryTitle) => launchCustomLink(linkId, queryTitle),
+  onAddCustomLink: () => openCustomLinkModal(),
   onConfirmStoreReturn: (kind, fields) => confirmStoreReturn(kind, fields),
   onDismissStoreReturn: () => dismissStoreReturn(),
   onConnectWatchFolder: () => handleConnectWatchFolder(),
@@ -667,9 +724,9 @@ function openBookManageModal(bookId) {
 
       ${isExt ? `
         <div style="padding-top:0.5rem;">
-          <span class="field-label">Bandingkan atau buka di layanan akunmu lainnya:</span>
+          <span class="field-label">Bandingkan atau buka di layanan &amp; toko lainnya:</span>
           <div class="action-row">
-            ${PAID_SERVICES.map((s) => `
+            ${ALL_STORE_SERVICES.map((s) => `
               <button type="button" class="btn btn-ghost btn-xs" data-modal-launch="${s.id}">${ICONS.external} ${escapeHtml(s.shortName)}</button>
             `).join('')}
           </div>
@@ -765,8 +822,8 @@ function openExternalBookModal(defaultServiceId = 'gramedia') {
   showModal(`
     <div class="modal-head">
       <div>
-        <h2 class="modal-title">Catat Buku dari Layanan Berbayar</h2>
-        <p style="margin:0.2rem 0 0; font-size:0.84rem; color:var(--ink-muted);">Pantau status pembelian, progres, &amp; kutipan buku dari seluruh akunmu di satu rak.</p>
+        <h2 class="modal-title">Catat Buku dari Layanan / Toko Lain</h2>
+        <p style="margin:0.2rem 0 0; font-size:0.84rem; color:var(--ink-muted);">Pantau status pembelian, progres, &amp; kutipan buku dari seluruh akun &amp; toko DRM-free di satu rak.</p>
       </div>
       <button class="btn btn-ghost btn-icon" data-close-modal aria-label="Tutup">${ICONS.close}</button>
     </div>
@@ -782,9 +839,14 @@ function openExternalBookModal(defaultServiceId = 'gramedia') {
       </div>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem;">
         <div>
-          <label class="field-label" for="ext-service">Layanan</label>
+          <label class="field-label" for="ext-service">Layanan / Toko</label>
           <select id="ext-service" class="select">
-            ${PAID_SERVICES.map((s) => `<option value="${s.id}" ${s.id === defaultServiceId ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+            <optgroup label="Layanan Akunmu">
+              ${PAID_SERVICES.map((s) => `<option value="${s.id}" ${s.id === defaultServiceId ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+            </optgroup>
+            <optgroup label="Toko Bebas DRM (EPUB / PDF)">
+              ${DRM_FREE_SERVICES.map((s) => `<option value="${s.id}" ${s.id === defaultServiceId ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+            </optgroup>
             <option value="other">Buku Cetak / Lainnya</option>
           </select>
         </div>
@@ -874,9 +936,17 @@ function openPaidServicePickerModal(item) {
       <button class="btn btn-ghost btn-icon" data-close-modal aria-label="Tutup">${ICONS.close}</button>
     </div>
 
-    <div style="display:grid; gap:0.55rem;">
+    <div style="display:grid; gap:0.5rem;">
+      <span class="field-label" style="margin-bottom:0; color:var(--sage);">Toko Bebas DRM (EPUB / PDF)</span>
+      ${DRM_FREE_SERVICES.map((svc) => `
+        <button type="button" class="btn btn-secondary" style="justify-content:space-between; padding:0.68rem 0.95rem;" data-pick-launch="${svc.id}">
+          <span><strong>${escapeHtml(svc.name)}</strong> <span style="color:var(--ink-muted); font-size:0.8rem;">· ${escapeHtml(svc.category)}</span></span>
+          ${ICONS.external}
+        </button>
+      `).join('')}
+      <span class="field-label" style="margin:0.45rem 0 0;">Layanan Akunmu</span>
       ${PAID_SERVICES.map((svc) => `
-        <button type="button" class="btn btn-secondary" style="justify-content:space-between; padding:0.72rem 1rem;" data-pick-launch="${svc.id}">
+        <button type="button" class="btn btn-secondary" style="justify-content:space-between; padding:0.68rem 0.95rem;" data-pick-launch="${svc.id}">
           <span><strong>${escapeHtml(svc.name)}</strong> <span style="color:var(--ink-muted); font-size:0.8rem;">· ${escapeHtml(svc.category)}</span></span>
           ${ICONS.external}
         </button>
@@ -893,42 +963,115 @@ function openPaidServicePickerModal(item) {
 }
 
 function openCustomLinkModal() {
+  const existingLinks = state.prefs.customLinks || [];
   showModal(`
     <div class="modal-head">
-      <h2 class="modal-title">Tambah Tautan Layanan Kustom</h2>
+      <div>
+        <h2 class="modal-title">Tambah Shortcut Toko / Situs</h2>
+        <p style="margin:0.2rem 0 0; font-size:0.83rem; color:var(--ink-muted);">Shortcut baru langsung muncul di Launcher Rak Buku &amp; Hub Layanan (otomatis tersinkron ke perangkat lain).</p>
+      </div>
       <button class="btn btn-ghost btn-icon" data-close-modal aria-label="Tutup">${ICONS.close}</button>
     </div>
+
+    <div style="margin-bottom:0.95rem;">
+      <span class="field-label">Isi Cepat · Toko DRM-Free &amp; Sumber Lokal:</span>
+      <div class="preset-chip-row">
+        ${DRM_FREE_QUICK_PRESETS.map((p, i) => `
+          <button type="button" class="preset-chip" data-preset-idx="${i}">
+            ${ICONS.plus} ${escapeHtml(p.name)}
+          </button>
+        `).join('')}
+      </div>
+    </div>
+
     <form id="custom-link-form" class="form-stack">
       <div>
-        <label class="field-label" for="cl-name">Nama Layanan / Situs *</label>
-        <input type="text" id="cl-name" class="input" required placeholder="Mis. Calibre-Web Rumah / KaryaKarsa" />
+        <label class="field-label" for="cl-name">Nama Toko / Situs *</label>
+        <input type="text" id="cl-name" class="input" required maxlength="60" placeholder="Mis. KaryaKarsa, No Starch Press, Itch.io Books" />
       </div>
       <div>
         <label class="field-label" for="cl-url">URL *</label>
-        <input type="url" id="cl-url" class="input" required placeholder="https://..." />
+        <input type="text" id="cl-url" class="input" required placeholder="https://... (atau cukup tulis domain, mis. nostarch.com)" />
+        <p style="margin:0.3rem 0 0; font-size:0.76rem; color:var(--ink-muted);">Tips: sisipkan <code>{q}</code> di URL pencarian jika ingin langsung mengisi judul buku dari kotak cari.</p>
       </div>
       <div>
         <label class="field-label" for="cl-cat">Label Kategori</label>
-        <input type="text" id="cl-cat" class="input" placeholder="Mis. Server Pribadi / Komunitas" />
+        <input type="text" id="cl-cat" class="input" maxlength="50" value="Toko DRM-Free" placeholder="Mis. Toko DRM-Free / Kreator Indonesia / Server Pribadi" />
       </div>
       <div class="action-row" style="justify-content:flex-end;">
         <button type="button" class="btn btn-ghost btn-sm" data-close-modal>Batal</button>
-        <button type="submit" class="btn btn-primary btn-sm">Simpan Tautan</button>
+        <button type="submit" class="btn btn-primary btn-sm">${ICONS.plus} Simpan Shortcut</button>
       </div>
     </form>
+
+    ${existingLinks.length > 0 ? `
+      <div style="margin-top:1.1rem; padding-top:0.9rem; border-top:1px solid var(--border);">
+        <span class="field-label">Shortcut Kustom Tersimpan (${existingLinks.length})</span>
+        <div style="display:grid; gap:0.4rem; margin-top:0.35rem;">
+          ${existingLinks.map((l) => `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem; padding:0.42rem 0.65rem; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--bg-subtle); font-size:0.82rem;">
+              <div style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                <strong>${escapeHtml(l.name)}</strong>
+                <span style="color:var(--ink-muted); font-size:0.76rem;"> · ${escapeHtml(l.category || 'Tautan Kustom')}</span>
+              </div>
+              <button type="button" class="btn btn-danger-ghost btn-xs" data-modal-del-custom="${escapeHtml(l.id)}" title="Hapus shortcut">${ICONS.trash}</button>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    ` : ''}
   `);
+
+  const nameInput = modalRootEl.querySelector('#cl-name');
+  const urlInput = modalRootEl.querySelector('#cl-url');
+  const catInput = modalRootEl.querySelector('#cl-cat');
+
+  modalRootEl.querySelectorAll('[data-preset-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = DRM_FREE_QUICK_PRESETS[Number(btn.dataset.presetIdx)];
+      if (!preset) return;
+      nameInput.value = preset.name;
+      urlInput.value = preset.url;
+      catInput.value = preset.category;
+      nameInput.focus();
+    });
+  });
+
+  modalRootEl.querySelectorAll('[data-modal-del-custom]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.modalDelCustom;
+      const next = (state.prefs.customLinks || []).filter((l) => l.id !== id);
+      updatePrefs({ customLinks: next });
+      renderCurrentView();
+      openCustomLinkModal();
+      showToast('Shortcut kustom dihapus.');
+    });
+  });
 
   modalRootEl.querySelector('#custom-link-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const name = modalRootEl.querySelector('#cl-name').value.trim();
-    const url = modalRootEl.querySelector('#cl-url').value.trim();
-    const category = modalRootEl.querySelector('#cl-cat').value.trim() || 'Tautan Kustom';
-    if (!name || !url) return;
-    const next = [...(state.prefs.customLinks || []), { id: `cl-${Date.now()}`, name, url, category }];
+    const name = nameInput.value.trim();
+    const safeUrl = normalizeCustomUrl(urlInput.value);
+    const category = catInput.value.trim() || 'Toko DRM-Free';
+    if (!name) {
+      nameInput.focus();
+      return;
+    }
+    if (!safeUrl) {
+      showToast('Format URL belum valid. Contoh: https://nostarch.com');
+      urlInput.focus();
+      return;
+    }
+    const current = state.prefs.customLinks || [];
+    if (current.length >= 50) {
+      showToast('Maksimal 50 shortcut kustom tercapai.');
+      return;
+    }
+    const next = [...current, { id: `cl-${Date.now()}`, name, url: safeUrl, category }];
     updatePrefs({ customLinks: next });
     closeModal();
     renderCurrentView();
-    showToast(`Tautan "${name}" disimpan.`);
+    showToast(`Shortcut "${name}" ditambahkan ke Launcher & Hub!`);
   });
 }
 

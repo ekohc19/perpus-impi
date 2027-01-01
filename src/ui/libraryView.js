@@ -1,8 +1,8 @@
 // Tampilan Rak Buku Pribadi Perpus Impi
-// Dilengkapi Smart Store Launcher (6 toko buku digital), Kartu Konfirmasi Kembali dari Toko, dan Pindai Folder Otomatis.
+// Dilengkapi Smart Store Launcher (layanan berbayar, toko DRM-free, & shortcut kustom), Kartu Konfirmasi Kembali dari Toko, dan Pindai Folder Otomatis.
 
 import { ICONS, escapeHtml, renderCoverMarkup } from './icons.js';
-import { PAID_SERVICES, getServiceById } from '../data/providers.js';
+import { PAID_SERVICES, DRM_FREE_SERVICES, getServiceById } from '../data/providers.js';
 
 function getWarmGreeting() {
   const hour = new Date().getHours();
@@ -38,6 +38,7 @@ function shelfLabel(shelf) {
 export function renderReturnStoreCard(visit, watchFolderName) {
   if (!visit) return '';
   const isBorrow = visit.serviceId === 'ipusnas';
+  const isDrmFree = Boolean(visit.isDrmFree);
   const primaryActionLabel = isBorrow
     ? `Masuk Rak · Dipinjam (${visit.serviceShortName})`
     : `Masuk Rak · Sudah Dibeli (${visit.serviceShortName})`;
@@ -46,8 +47,12 @@ export function renderReturnStoreCard(visit, watchFolderName) {
     <section class="return-store-card" id="return-store-card" aria-label="Konfirmasi setelah mengunjungi toko buku">
       <div class="return-store-head">
         <div>
-          <span class="pill pill-accent">Baru kembali dari ${escapeHtml(visit.serviceName)}</span>
-          <h2 class="return-store-title">Sudah jadi ${isBorrow ? 'meminjam' : 'membeli'} buku di ${escapeHtml(visit.serviceName)}?</h2>
+          <span class="pill ${isDrmFree ? 'pill-sage' : 'pill-accent'}">Baru kembali dari ${escapeHtml(visit.serviceName)}</span>
+          <h2 class="return-store-title">${
+            isDrmFree
+              ? `Sudah mengunduh file EPUB / PDF dari ${escapeHtml(visit.serviceName)}?`
+              : `Sudah jadi ${isBorrow ? 'meminjam' : 'membeli'} buku di ${escapeHtml(visit.serviceName)}?`
+          }</h2>
         </div>
         <button class="btn btn-ghost btn-icon" id="ret-dismiss-btn" title="Tutup" aria-label="Lewati">${ICONS.close}</button>
       </div>
@@ -246,6 +251,27 @@ export function renderLibraryView(container, state, handlers) {
         `).join('')}
       </div>
 
+      <div class="launcher-group-label">
+        <span class="launcher-group-dot" aria-hidden="true"></span>
+        <span>Toko Bebas DRM (EPUB / PDF) &amp; Shortcut Kustom</span>
+      </div>
+
+      <div class="launcher-pills" style="margin-top:0.65rem;">
+        ${DRM_FREE_SERVICES.map((svc) => `
+          <button type="button" class="store-launch-btn is-drm-free" data-launch-store="${svc.id}" id="launch-${svc.id}">
+            ${ICONS.external} <span>${escapeHtml(svc.shortName)}</span>
+          </button>
+        `).join('')}
+        ${(prefs.customLinks || []).map((link) => `
+          <button type="button" class="store-launch-btn is-custom" data-launch-custom="${escapeHtml(link.id)}" title="${escapeHtml(link.url)}">
+            ${ICONS.external} <span>${escapeHtml(link.name)}</span>
+          </button>
+        `).join('')}
+        <button type="button" class="store-launch-btn store-launch-add-btn" id="btn-launcher-add-store" title="Tambah shortcut toko / situs buku sendiri" aria-label="Tambah shortcut toko buku">
+          ${ICONS.plus} <span>Tambah</span>
+        </button>
+      </div>
+
       <div class="watch-strip">
         <div class="watch-strip-info">
           ${ICONS.folder}
@@ -343,6 +369,15 @@ export function renderLibraryView(container, state, handlers) {
       handlers.onLaunchStore(btn.dataset.launchStore, qTitle);
     });
   });
+
+  container.querySelectorAll('[data-launch-custom]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const qTitle = launcherInput?.value.trim() || '';
+      handlers.onLaunchCustomLink(btn.dataset.launchCustom, qTitle);
+    });
+  });
+
+  container.querySelector('#btn-launcher-add-store')?.addEventListener('click', handlers.onAddCustomLink);
 
   container.querySelector('#btn-watch-connect')?.addEventListener('click', handlers.onConnectWatchFolder);
   container.querySelector('#btn-watch-scan')?.addEventListener('click', handlers.onScanWatchFolder);

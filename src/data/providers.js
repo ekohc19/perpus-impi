@@ -88,6 +88,85 @@ export const PAID_SERVICES = [
   },
 ];
 
+export const DRM_FREE_SERVICES = [
+  {
+    id: 'ebooks-drmfree',
+    name: 'eBooks.com (DRM-Free)',
+    shortName: 'eBooks.com',
+    category: 'DRM-Free · Global',
+    badgeTone: 'sage',
+    drmFree: true,
+    description: 'Toko ebook mainstream internasional dengan katalog khusus EPUB & PDF bebas DRM yang langsung siap dibaca.',
+    homeUrl: 'https://www.ebooks.com/en-us/drm-free-epub',
+    libraryUrl: 'https://www.ebooks.com/en-us/drm-free-epub',
+    searchUrl: (q) => `https://www.ebooks.com/SearchApp/SearchResults.net?term=${encodeURIComponent(q)}`,
+    tip: 'Aktifkan filter "DRM-Free" di halaman hasil pencarian dan pastikan tertulis DRM-Free EPUB/PDF sebelum checkout.',
+  },
+  {
+    id: 'standard-ebooks',
+    name: 'Standard Ebooks',
+    shortName: 'Standard Ebooks',
+    category: 'DRM-Free · Gratis & Rapi',
+    badgeTone: 'sage',
+    drmFree: true,
+    description: 'Ribuan karya klasik dunia domain publik dengan tipografi, sampul, dan penyuntingan EPUB paling rapi.',
+    homeUrl: 'https://standardebooks.org/ebooks',
+    libraryUrl: 'https://standardebooks.org/ebooks',
+    searchUrl: (q) => `https://standardebooks.org/ebooks?query=${encodeURIComponent(q)}`,
+    tip: 'Unduh format "Compatible epub" lalu langsung unggah atau simpan ke Google Drive agar sinkron di semua perangkat.',
+  },
+  {
+    id: 'smashwords',
+    name: 'Smashwords',
+    shortName: 'Smashwords',
+    category: 'DRM-Free · Indie & Gratis',
+    badgeTone: 'sage',
+    drmFree: true,
+    description: 'Katalog besar fiksi, non-fiksi, dan penulis independen yang 100% bebas DRM dengan banyak judul gratis.',
+    homeUrl: 'https://www.smashwords.com/',
+    libraryUrl: 'https://www.smashwords.com/shelves',
+    searchUrl: (q) => `https://www.smashwords.com/books/search?query=${encodeURIComponent(q)}`,
+    tip: 'Semua judul di Smashwords bebas DRM—pilih unduhan format EPUB agar langsung kebuka mulus di Perpus Impi.',
+  },
+  {
+    id: 'leanpub',
+    name: 'Leanpub',
+    shortName: 'Leanpub',
+    category: 'DRM-Free · Tech & Bisnis',
+    badgeTone: 'sage',
+    drmFree: true,
+    description: 'Buku teknologi, pemrograman, bisnis, desain, dan produktivitas langsung dalam format EPUB & PDF murni.',
+    homeUrl: 'https://leanpub.com/bookstore',
+    libraryUrl: 'https://leanpub.com/user_dashboard/library',
+    searchUrl: (q) => `https://leanpub.com/bookstore?search=${encodeURIComponent(q)}`,
+    tip: 'Beli sekali langsung dapat file EPUB dan PDF bebas DRM beserta pembaruan gratis dari penulisnya.',
+  },
+  {
+    id: 'humble-books',
+    name: 'Humble Bundle Books',
+    shortName: 'Humble Books',
+    category: 'DRM-Free · Paket Hemat',
+    badgeTone: 'sage',
+    drmFree: true,
+    description: 'Paket bundel 10–20 ebook non-fiksi, teknologi, bisnis, sains, dan fiksi bebas DRM dengan harga miring.',
+    homeUrl: 'https://www.humblebundle.com/books',
+    libraryUrl: 'https://www.humblebundle.com/home/library',
+    searchUrl: () => 'https://www.humblebundle.com/books',
+    tip: 'Cek bundel mingguan—setelah beli, unduh semua EPUB/PDF dari halaman Library lalu masukkan ke Perpus Impi.',
+  },
+];
+
+export const ALL_STORE_SERVICES = [...PAID_SERVICES, ...DRM_FREE_SERVICES];
+
+export const DRM_FREE_QUICK_PRESETS = [
+  { name: 'Kobo DRM-Free', url: 'https://www.kobo.com/us/en/p/drm-free', category: 'Toko DRM-Free' },
+  { name: 'Itch.io Books', url: 'https://itch.io/books', category: 'Toko DRM-Free' },
+  { name: 'No Starch Press', url: 'https://nostarch.com/', category: 'Penerbit DRM-Free' },
+  { name: 'Baen Books', url: 'https://www.baen.com/', category: 'Penerbit DRM-Free' },
+  { name: 'KaryaKarsa', url: 'https://karyakarsa.com/', category: 'Kreator Indonesia' },
+  { name: 'Buku Kemendikbud', url: 'https://buku.kemdikbud.go.id/', category: 'Gratis Resmi · ID' },
+];
+
 export const FREE_CATALOG_SOURCES = [
   {
     id: 'wikisource-id',
@@ -127,5 +206,5 @@ export const FREE_CATALOG_SOURCES = [
 ];
 
 export function getServiceById(id) {
-  return PAID_SERVICES.find((s) => s.id === id) || null;
+  return ALL_STORE_SERVICES.find((s) => s.id === id) || null;
 }
