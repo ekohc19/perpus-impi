@@ -8,6 +8,8 @@ import { loadPrefs, savePrefs } from './db.js';
 export const GDRIVE_CLIENT_ID =
   '230204546715-b3k3lbr7j8s4furq00q0m7g0cav6lhkv.apps.googleusercontent.com';
 
+export const DEFAULT_GOOGLE_ACCOUNT = 'ekohc19@gmail.com';
+
 export const GDRIVE_SCOPES =
   'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file';
 
@@ -75,6 +77,23 @@ export function formatFileSize(bytes) {
 // ============================================================================
 // Penyimpanan Token Sesi & Status Koneksi
 // ============================================================================
+export function getPreferredGoogleAccount() {
+  const pref = String(loadPrefs().gdrivePreferredEmail || DEFAULT_GOOGLE_ACCOUNT).trim().toLowerCase();
+  return pref || DEFAULT_GOOGLE_ACCOUNT;
+}
+
+export function setPreferredGoogleAccount(email) {
+  const clean = String(email || '').trim().toLowerCase() || DEFAULT_GOOGLE_ACCOUNT;
+  const prevEmail = (readStoredToken()?.email || loadPrefs().gdriveEmail || '').toLowerCase();
+  if (prevEmail && prevEmail !== clean) {
+    writeStoredToken(null);
+    savePrefs({ gdrivePreferredEmail: clean, gdriveFolderId: '', gdriveEmail: '' }, { fromSync: true });
+  } else {
+    savePrefs({ gdrivePreferredEmail: clean }, { fromSync: true });
+  }
+  return clean;
+}
+
 function readStoredToken() {
   if (memoryToken && memoryToken.expiresAt > Date.now() + 60_000) {
     return memoryToken;
@@ -110,10 +129,17 @@ export function hasActiveDriveSession() {
 export function getDriveState() {
   const prefs = loadPrefs();
   const tok = readStoredToken();
+  const preferredEmail = getPreferredGoogleAccount();
+  const activeEmail = (tok?.email || prefs.gdriveEmail || '').trim();
+  const accountMismatch = Boolean(
+    activeEmail && preferredEmail && activeEmail.toLowerCase() !== preferredEmail.toLowerCase()
+  );
   return {
     connected: Boolean(prefs.gdriveConnected || tok?.accessToken),
     sessionActive: Boolean(tok?.accessToken),
-    email: tok?.email || prefs.gdriveEmail || '',
+    email: activeEmail,
+    preferredEmail,
+    accountMismatch,
     autoBackup: prefs.gdriveAutoBackup !== false,
     folderId: prefs.gdriveFolderId || '',
   };
@@ -177,12 +203,23 @@ function loadGisScript() {
 // ============================================================================
 // OAuth 2.0 Connect / Disconnect
 // ============================================================================
-export async function connectGoogleDrive({ prompt = '' } = {}) {
+export async function connectGoogleDrive({ prompt = null, hint = null } = {}) {
   const oauth2 = await loadGisScript();
+  const prefsBefore = loadPrefs();
+  const preferredEmail = getPreferredGoogleAccount();
+  const targetHint = hint !== null ? String(hint).trim() : preferredEmail;
+
+  // Jika akun tersimpan sebelumnya bukan akun tujuan (mis. dapurimpi padahal maunya ekohc19),
+  // paksa pemilihan akun agar Google tidak diam-diam memilih akun default browser.
+  const alreadyMatchesPreferred =
+    Boolean(prefsBefore.gdriveEmail) &&
+    prefsBefore.gdriveEmail.toLowerCase() === targetHint.toLowerCase();
+  const resolvedPrompt =
+    prompt !== null ? prompt : alreadyMatchesPreferred ? '' : 'select_account';
 
   const tokenResp = await new Promise((resolve, reject) => {
     let settled = false;
-    const client = oauth2.initTokenClient({
+    const initConfig = {
       client_id: GDRIVE_CLIENT_ID,
       scope: GDRIVE_SCOPES,
       callback: (resp) => {
@@ -210,20 +247,25 @@ export async function connectGoogleDrive({ prompt = '' } = {}) {
           reject(new Error('Gagal membuka jendela izin Google Drive.'));
         }
       },
-    });
-    client.requestAccessToken({ prompt });
+    };
+    if (targetHint) initConfig.hint = targetHint;
+
+    const client = oauth2.initTokenClient(initConfig);
+    const reqConfig = { prompt: resolvedPrompt };
+    if (targetHint) reqConfig.hint = targetHint;
+    client.requestAccessToken(reqConfig);
   });
 
   const expiresInSec = Number(tokenResp.expires_in || 3500);
   const tokenObj = {
     accessToken: tokenResp.access_token,
     expiresAt: Date.now() + expiresInSec * 1000,
-    email: loadPrefs().gdriveEmail || '',
+    email: '',
     name: '',
   };
   writeStoredToken(tokenObj);
 
-  // Ambil nama & email akun Google dari Drive About API (pakai scope drive.readonly)
+  // Ambil nama & email akun Google aktual dari Drive About API (pakai scope drive.readonly)
   try {
     const aboutRes = await fetch(`${DRIVE_API_BASE}/about?fields=user(displayName,emailAddress)`, {
       headers: { Authorization: `Bearer ${tokenObj.accessToken}` },
@@ -240,10 +282,15 @@ export async function connectGoogleDrive({ prompt = '' } = {}) {
     // non-fatal
   }
 
+  const prevEmail = (prefsBefore.gdriveEmail || '').toLowerCase();
+  const nextEmail = (tokenObj.email || targetHint || prefsBefore.gdriveEmail || '').trim();
+  const switchedAccount = Boolean(prevEmail && nextEmail && prevEmail !== nextEmail.toLowerCase());
+
   savePrefs(
     {
       gdriveConnected: true,
-      gdriveEmail: tokenObj.email || loadPrefs().gdriveEmail || '',
+      gdriveEmail: nextEmail,
+      ...(switchedAccount ? { gdriveFolderId: '' } : {}),
     },
     { fromSync: true }
   );
@@ -255,7 +302,7 @@ export async function ensureDriveToken({ interactive = true } = {}) {
   const existing = readStoredToken();
   if (existing?.accessToken) return existing.accessToken;
   if (!interactive) return null;
-  await connectGoogleDrive({ prompt: '' });
+  await connectGoogleDrive();
   return readStoredToken()?.accessToken || null;
 }
 

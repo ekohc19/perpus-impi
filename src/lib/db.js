@@ -37,6 +37,7 @@ export const DEFAULT_PREFS = {
   prefsUpdatedAt: '',
   gdriveConnected: false,
   gdriveEmail: '',
+  gdrivePreferredEmail: 'ekohc19@gmail.com',
   gdriveFolderId: '',
   gdriveAutoBackup: true,
 };

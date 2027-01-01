@@ -81,14 +81,18 @@ export function openGoogleDriveModal(modalRootEl, {
     }
   }
 
-  async function handleConnect(prompt = '') {
+  async function handleConnect({ prompt = null, hint = null } = {}) {
     browser.loading = true;
     browser.error = '';
     render();
     try {
-      await connectGoogleDrive({ prompt });
+      const stateAfter = await connectGoogleDrive({ prompt, hint });
       onDriveStateChanged();
-      showToast('Google Drive terhubung!');
+      if (stateAfter.accountMismatch) {
+        showToast(`Tersambung ke ${stateAfter.email}. Ketuk "Pindah ke ${stateAfter.preferredEmail}" untuk ganti akun.`);
+      } else {
+        showToast(`Google Drive terhubung (${stateAfter.email || stateAfter.preferredEmail})!`);
+      }
       await fetchCurrentView(false);
     } catch (err) {
       browser.loading = false;
@@ -110,27 +114,41 @@ export function openGoogleDriveModal(modalRootEl, {
       ? `
         <div class="gdrive-connect-box">
           <p style="margin:0; font-size:0.9rem; color:var(--ink-soft); line-height:1.55;">
-            ${drive.connected && drive.email
-              ? `Akun Google Drive sebelumnya (<strong>${escapeHtml(drive.email)}</strong>) siap disambungkan ulang untuk sesi ini agar kamu bisa membuka &amp; mengimpor buku langsung dari Drive.`
-              : 'Hubungkan Google Drive pribadimu untuk mengambil file buku (<strong>.epub, .pdf, .txt, .md</strong>) langsung dari folder Drive di MacBook maupun HP.'}
+            ${drive.connected && drive.email && !drive.accountMismatch
+              ? `Akun <strong>${escapeHtml(drive.email)}</strong> siap disambungkan ulang untuk sesi ini agar kamu bisa membuka &amp; mengimpor buku langsung dari Drive.`
+              : `Hubungkan Google Drive akun <strong>${escapeHtml(drive.preferredEmail)}</strong> untuk mengambil file buku (<strong>.epub, .pdf, .txt, .md</strong>) langsung di MacBook maupun HP.`}
           </p>
+          ${drive.accountMismatch ? `
+            <div class="sync-error-box">
+              Sesi sebelumnya memakai <strong>${escapeHtml(drive.email)}</strong>. Klik tombol di bawah lalu pilih akun <strong>${escapeHtml(drive.preferredEmail)}</strong>.
+            </div>
+          ` : ''}
           ${browser.error ? `<div class="sync-error-box">${escapeHtml(browser.error)}</div>` : ''}
           <div class="action-row">
             <button type="button" class="btn btn-primary" id="gd-btn-connect" ${browser.loading ? 'disabled' : ''}>
-              ${ICONS.drive} ${browser.loading ? 'Menghubungkan...' : drive.connected ? 'Lanjutkan Sesi Google Drive' : 'Hubungkan Google Drive'}
+              ${ICONS.drive} ${browser.loading ? 'Menghubungkan...' : `Hubungkan ${escapeHtml(drive.preferredEmail)}`}
             </button>
-            ${drive.connected ? `<button type="button" class="btn btn-ghost btn-sm" id="gd-btn-switch">Ganti Akun</button>` : ''}
+            <button type="button" class="btn btn-ghost btn-sm" id="gd-btn-switch" ${browser.loading ? 'disabled' : ''}>Pilih Akun Lain</button>
           </div>
           <label class="gdrive-check-row">
             <input type="checkbox" id="gd-chk-autobackup" ${autoBackup ? 'checked' : ''} />
             <span>Simpan otomatis file PDF &amp; EPUB yang diunggah ke folder <strong>"Perpus Impi"</strong> di Drive (agar mudah dibuka juga di HP)</span>
           </label>
           <p class="field-hint" style="margin:0;">
-            Catatan: saat jendela izin Google muncul pertama kali dalam mode pribadi (Testing), klik <em>Continue / Lanjutkan</em> untuk mengizinkan akses ke Drive milikmu sendiri.
+            Catatan: pastikan akun <strong>${escapeHtml(drive.preferredEmail)}</strong> sudah login di browser ini dan terdaftar di <em>Test users</em> proyek Google Cloud.
           </p>
         </div>
       `
       : `
+        ${drive.accountMismatch ? `
+          <div class="sync-error-box" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem;">
+            <span>Saat ini terhubung ke <strong>${escapeHtml(drive.email)}</strong> (bukan <strong>${escapeHtml(drive.preferredEmail)}</strong>).</span>
+            <button type="button" class="btn btn-primary btn-xs" id="gd-btn-switch-preferred">
+              Pindah ke ${escapeHtml(drive.preferredEmail)}
+            </button>
+          </div>
+        ` : ''}
+
         <div class="gdrive-toolbar">
           <div class="filter-tabs" role="tablist" aria-label="Tampilan Google Drive">
             <button type="button" class="filter-tab ${browser.mode === 'all' ? 'is-active' : ''}" data-gd-mode="all">Semua Buku</button>
@@ -244,7 +262,7 @@ export function openGoogleDriveModal(modalRootEl, {
             <p style="margin:0.2rem 0 0; font-size:0.83rem; color:var(--ink-muted);">
               ${drive.sessionActive && drive.email
                 ? `Terhubung ke ${escapeHtml(drive.email)}`
-                : 'Akses koleksi ebook &amp; simpan PDF/EPUB pribadimu langsung di Google Drive.'}
+                : `Akun utama: ${escapeHtml(drive.preferredEmail)}`}
             </p>
           </div>
           <button class="btn btn-ghost btn-icon" data-close-modal aria-label="Tutup">${ICONS.close}</button>
@@ -262,8 +280,15 @@ export function openGoogleDriveModal(modalRootEl, {
       onToggleAutoBackup(Boolean(e.target.checked));
     });
 
-    modalRootEl.querySelector('#gd-btn-connect')?.addEventListener('click', () => handleConnect(''));
-    modalRootEl.querySelector('#gd-btn-switch')?.addEventListener('click', () => handleConnect('select_account'));
+    modalRootEl.querySelector('#gd-btn-connect')?.addEventListener('click', () =>
+      handleConnect({ prompt: null, hint: drive.preferredEmail })
+    );
+    modalRootEl.querySelector('#gd-btn-switch-preferred')?.addEventListener('click', () =>
+      handleConnect({ prompt: 'select_account', hint: drive.preferredEmail })
+    );
+    modalRootEl.querySelector('#gd-btn-switch')?.addEventListener('click', () =>
+      handleConnect({ prompt: 'select_account', hint: '' })
+    );
 
     modalRootEl.querySelector('#gd-btn-disconnect')?.addEventListener('click', () => {
       if (!window.confirm('Putuskan koneksi Google Drive dari Perpus Impi? Buku yang sudah diimpor ke Rak tetap aman secara lokal.')) return;

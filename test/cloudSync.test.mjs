@@ -16,12 +16,14 @@ import {
 } from '../src/lib/cloudSync.js';
 import {
   GDRIVE_CLIENT_ID,
+  DEFAULT_GOOGLE_ACCOUNT,
   escapeDriveQueryStr,
   isSupportedBookFile,
   guessBookMimeType,
   getFileExtBadge,
   formatFileSize,
 } from '../src/lib/gdriveClient.js';
+import { getServiceById } from '../src/data/providers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -126,8 +128,12 @@ const safeBm = sanitizeBookmarkForCloud(
 assert.equal(safeBm.chapterIndex, 2);
 assert.equal(safeBm.deleted, false);
 
-// 6. Helper Google Drive client
+// 6. Helper Google Drive client & akun utama ekohc19@gmail.com
 assert.ok(GDRIVE_CLIENT_ID.endsWith('.apps.googleusercontent.com'));
+assert.equal(DEFAULT_GOOGLE_ACCOUNT, 'ekohc19@gmail.com');
+const playBooks = getServiceById('google-play');
+assert.ok(playBooks.homeUrl.includes('authuser=ekohc19%40gmail.com'));
+assert.ok(playBooks.searchUrl('Laut Bercerita').includes('authuser=ekohc19%40gmail.com'));
 assert.equal(escapeDriveQueryStr("L'Étranger\\1"), "L\\'Étranger\\\\1");
 assert.equal(isSupportedBookFile('Laut Bercerita.epub', 'application/epub+zip'), true);
 assert.equal(isSupportedBookFile('Ringkasan.pdf', 'application/pdf'), true);

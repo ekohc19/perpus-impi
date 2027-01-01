@@ -21,9 +21,9 @@ export const PAID_SERVICES = [
     category: 'Berbayar · Global & Lokal',
     badgeTone: 'ochre',
     description: 'Katalog global & lokal luas, mendukung pratinjau halaman dan unggah EPUB pribadi.',
-    homeUrl: 'https://play.google.com/books',
-    libraryUrl: 'https://play.google.com/books',
-    searchUrl: (q) => `https://play.google.com/store/search?q=${encodeURIComponent(q)}&c=books`,
+    homeUrl: 'https://play.google.com/books?authuser=ekohc19%40gmail.com',
+    libraryUrl: 'https://play.google.com/books?authuser=ekohc19%40gmail.com',
+    searchUrl: (q) => `https://play.google.com/store/search?q=${encodeURIComponent(q)}&c=books&authuser=ekohc19%40gmail.com`,
     tip: 'Buku berlisensi bebas-DRM dari Play Books bisa diekspor (.epub) lalu dibaca langsung di Perpus Impi.',
   },
   {
