@@ -50,6 +50,7 @@ import {
   fileSignature,
 } from './lib/folderWatcher.js';
 import { fetchWikisourceFullBook, importGutenbergBook } from './lib/catalogApi.js';
+import { clearTranslationCache, getTranslatorCapabilities } from './lib/translator.js';
 import {
   PAID_SERVICES,
   DRM_FREE_SERVICES,
@@ -1561,7 +1562,31 @@ function openSettingsModal() {
         </div>
       </div>
 
-      <div>
+      <div style="padding-top:0.85rem; border-top:1px solid var(--border);">
+        <span class="field-label">Penerjemah Bacaan (Kata, Kalimat, Paragraf &amp; Bilingual)</span>
+        <p class="field-hint" id="s-tr-cap-hint" style="margin-top:0; margin-bottom:0.65rem;">
+          Mode <strong>Otomatis</strong> 100% gratis tanpa API key (memakai Chrome AI offline bila tersedia, dengan cadangan Terjemahan Web &amp; MyMemory).
+        </p>
+        <div class="seg-group" style="margin-bottom:0.65rem;">
+          <button type="button" class="seg-btn ${(state.prefs.translationEngine || 'auto') === 'auto' ? 'is-active' : ''}" data-s-tr-engine="auto">Otomatis (Gratis)</button>
+          <button type="button" class="seg-btn ${state.prefs.translationEngine === 'gemini' ? 'is-active' : ''}" data-s-tr-engine="gemini">Gemini AI (API Key)</button>
+        </div>
+        <div style="margin-bottom:0.65rem;">
+          <label class="field-label" for="s-gemini-key">Gemini API Key (Opsional · Gaya Bahasa Sastra)</label>
+          <input type="password" id="s-gemini-key" class="input" value="${escapeHtml(state.prefs.geminiApiKey || '')}" placeholder="Opsional — tempel Gemini API key untuk terjemahan buku yang lebih luwes" />
+          <p class="field-hint">Disimpan hanya di perangkat ini (tidak ikut disinkronkan ke cloud atau cadangan JSON).</p>
+        </div>
+        <div class="action-row" style="justify-content:space-between;">
+          <select id="s-tr-dir" class="select" style="max-width:230px;">
+            <option value="en-id" ${(state.prefs.translationDirection || 'en-id') === 'en-id' ? 'selected' : ''}>Inggris → Indonesia</option>
+            <option value="auto-id" ${state.prefs.translationDirection === 'auto-id' ? 'selected' : ''}>Deteksi Otomatis → Indonesia</option>
+            <option value="id-en" ${state.prefs.translationDirection === 'id-en' ? 'selected' : ''}>Indonesia → Inggris</option>
+          </select>
+          <button type="button" class="btn btn-ghost btn-xs" id="s-clear-tr-cache">Bersihkan Cache Terjemahan</button>
+        </div>
+      </div>
+
+      <div style="padding-top:0.85rem; border-top:1px solid var(--border);">
         <label class="field-label" for="s-gbooks-key">Google Books API Key (Opsional)</label>
         <input type="password" id="s-gbooks-key" class="input" value="${escapeHtml(state.prefs.googleBooksApiKey || '')}" placeholder="Opsional — untuk kuota pencarian Google Books yang lebih lega" />
         <p class="field-hint">Disimpan hanya di browser perangkat ini (tidak ikut disinkronkan). Wikisource, Project Gutenberg, dan Open Library tetap berfungsi tanpa API key.</p>
@@ -1601,6 +1626,17 @@ function openSettingsModal() {
   const gdriveHost = modalRootEl.querySelector('#gdrive-panel-host');
   if (gdriveHost) renderDrivePanel(gdriveHost);
 
+  getTranslatorCapabilities()
+    .then((cap) => {
+      const hintEl = modalRootEl.querySelector('#s-tr-cap-hint');
+      if (!hintEl) return;
+      if (cap.chromeBuiltInSupported) {
+        hintEl.innerHTML =
+          'Peramban ini mendukung <strong>Chrome Built-in Translator (Offline &amp; Tanpa Batas)</strong> dengan cadangan otomatis Terjemahan Web gratis.';
+      }
+    })
+    .catch(() => {});
+
   modalRootEl.querySelector('#s-install-pwa')?.addEventListener('click', () => triggerPwaInstall());
 
   modalRootEl.querySelectorAll('[data-s-theme]').forEach((btn) => {
@@ -1608,6 +1644,21 @@ function openSettingsModal() {
       updatePrefs({ theme: btn.dataset.sTheme });
       openSettingsModal();
     });
+  });
+
+  modalRootEl.querySelectorAll('[data-s-tr-engine]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const eng = btn.dataset.sTrEngine;
+      updatePrefs({ translationEngine: eng });
+      modalRootEl.querySelectorAll('[data-s-tr-engine]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.sTrEngine === eng);
+      });
+    });
+  });
+
+  modalRootEl.querySelector('#s-clear-tr-cache')?.addEventListener('click', async () => {
+    await clearTranslationCache();
+    showToast('Cache terjemahan lokal dibersihkan.');
   });
 
   modalRootEl.querySelector('#s-export-json').addEventListener('click', async () => {
@@ -1623,7 +1674,13 @@ function openSettingsModal() {
 
   modalRootEl.querySelector('#s-save-close').addEventListener('click', () => {
     const key = modalRootEl.querySelector('#s-gbooks-key').value.trim();
-    updatePrefs({ googleBooksApiKey: key });
+    const geminiKey = modalRootEl.querySelector('#s-gemini-key')?.value.trim() || '';
+    const trDir = modalRootEl.querySelector('#s-tr-dir')?.value || 'en-id';
+    updatePrefs({
+      googleBooksApiKey: key,
+      geminiApiKey: geminiKey,
+      translationDirection: trDir,
+    });
     closeModal();
     showToast('Pengaturan disimpan.');
   });

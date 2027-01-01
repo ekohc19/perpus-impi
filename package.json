@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node server.mjs",
     "start": "node server.mjs",
-    "test": "node test/epubParser.test.mjs && node test/cloudSync.test.mjs"
+    "test": "node test/epubParser.test.mjs && node test/cloudSync.test.mjs && node test/translatorAndPdf.test.mjs"
   },
   "engines": {
     "node": ">=20.0.0"

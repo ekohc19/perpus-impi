@@ -29,6 +29,11 @@ export const ICONS = {
   drive: `<svg ${SVG_BASE}><path d="M8.5 3.5h7l6 10.5-3.5 6h-12l-3.5-6 6-10.5z"/><path d="M8.5 3.5l6 10.5"/><path d="M2.5 14h19"/><path d="M15.5 3.5l-6 10.5"/></svg>`,
   copy: `<svg ${SVG_BASE}><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
   link: `<svg ${SVG_BASE}><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
+  translate: `<svg ${SVG_BASE}><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>`,
+  zoomIn: `<svg ${SVG_BASE}><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>`,
+  zoomOut: `<svg ${SVG_BASE}><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>`,
+  chevronLeft: `<svg ${SVG_BASE}><polyline points="15 18 9 12 15 6"/></svg>`,
+  chevronRight: `<svg ${SVG_BASE}><polyline points="9 18 15 12 9 6"/></svg>`,
 };
 
 export function escapeHtml(str = '') {

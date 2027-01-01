@@ -40,6 +40,11 @@ export const DEFAULT_PREFS = {
   gdrivePreferredEmail: 'ekohc19@gmail.com',
   gdriveFolderId: '',
   gdriveAutoBackup: true,
+  translationDirection: 'en-id',       // 'en-id' | 'auto-id' | 'id-en'
+  translationPageMode: 'bilingual',    // 'bilingual' | 'id-only'
+  translationEngine: 'auto',           // 'auto' | 'gemini'
+  showParagraphTranslateBtn: true,
+  geminiApiKey: '',
 };
 
 let dbPromise = null;
@@ -366,6 +371,8 @@ export async function exportBackupJSON() {
     gdriveConnected: false,
     gdriveEmail: '',
     gdriveFolderId: '',
+    googleBooksApiKey: '',
+    geminiApiKey: '',
   };
   return {
     app: 'Perpus Impi',
@@ -401,6 +408,8 @@ export async function importBackupJSON(payload) {
       gdriveConnected: current.gdriveConnected,
       gdriveEmail: current.gdriveEmail,
       gdriveFolderId: current.gdriveFolderId,
+      googleBooksApiKey: current.googleBooksApiKey,
+      geminiApiKey: current.geminiApiKey,
     });
   }
   return {
