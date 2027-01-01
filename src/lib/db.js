@@ -35,6 +35,10 @@ export const DEFAULT_PREFS = {
   deviceId: '',
   lastSyncedAt: '',
   prefsUpdatedAt: '',
+  gdriveConnected: false,
+  gdriveEmail: '',
+  gdriveFolderId: '',
+  gdriveAutoBackup: true,
 };
 
 let dbPromise = null;
@@ -352,8 +356,16 @@ export async function exportBackupJSON() {
     getBookmarks(),
   ]);
   const prefs = loadPrefs();
-  // Jangan sertakan kode sinkron rahasia & deviceId lokal di file cadangan JSON biasa
-  const safePrefs = { ...prefs, syncCode: '', syncEnabled: false, deviceId: '' };
+  // Jangan sertakan kode sinkron rahasia & status perangkat lokal di file cadangan JSON biasa
+  const safePrefs = {
+    ...prefs,
+    syncCode: '',
+    syncEnabled: false,
+    deviceId: '',
+    gdriveConnected: false,
+    gdriveEmail: '',
+    gdriveFolderId: '',
+  };
   return {
     app: 'Perpus Impi',
     version: 1,
@@ -385,6 +397,9 @@ export async function importBackupJSON(payload) {
       syncCode: current.syncCode,
       deviceId: current.deviceId,
       lastSyncedAt: current.lastSyncedAt,
+      gdriveConnected: current.gdriveConnected,
+      gdriveEmail: current.gdriveEmail,
+      gdriveFolderId: current.gdriveFolderId,
     });
   }
   return {

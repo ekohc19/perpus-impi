@@ -263,6 +263,13 @@ export function sanitizeBookForCloud(book, deviceId) {
     deleted: false,
   };
 
+  if (book.driveFileId) {
+    doc.driveFileId = clampStr(book.driveFileId, 128);
+    if (book.driveFileName) {
+      doc.driveFileName = clampStr(book.driveFileName, 300);
+    }
+  }
+
   // Jaga agar ukuran dokumen selalu aman di bawah limit 1 MiB Firestore
   if (utf8ByteLength(doc) > MAX_CLOUD_BOOK_BYTES && doc.coverUrl.startsWith('data:')) {
     doc.coverUrl = '';
@@ -474,6 +481,8 @@ async function applyRemoteBookDoc(remoteData, deviceId, tombstones) {
     progress: remoteData.progress || localBook?.progress || { chapterIndex: 0, scrollRatio: 0, percent: 0 },
     chapters: mergedChapters,
     chaptersOmitted: Boolean(remoteData.chaptersOmitted && mergedChapters.length === 0),
+    driveFileId: remoteData.driveFileId ?? localBook?.driveFileId ?? '',
+    driveFileName: remoteData.driveFileName ?? localBook?.driveFileName ?? '',
     addedAt: remoteData.addedAt ?? localBook?.addedAt ?? remoteUpdated,
     lastReadAt: remoteData.lastReadAt ?? localBook?.lastReadAt ?? null,
     updatedAt: remoteUpdated || new Date().toISOString(),

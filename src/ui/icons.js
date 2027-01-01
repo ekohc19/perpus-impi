@@ -26,6 +26,7 @@ export const ICONS = {
   check: `<svg ${SVG_BASE}><polyline points="20 6 9 17 4 12"/></svg>`,
   store: `<svg ${SVG_BASE}><path d="M3 9l1.5-5h15L21 9"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v8h14v-8"/></svg>`,
   cloud: `<svg ${SVG_BASE}><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>`,
+  drive: `<svg ${SVG_BASE}><path d="M8.5 3.5h7l6 10.5-3.5 6h-12l-3.5-6 6-10.5z"/><path d="M8.5 3.5l6 10.5"/><path d="M2.5 14h19"/><path d="M15.5 3.5l-6 10.5"/></svg>`,
   copy: `<svg ${SVG_BASE}><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
   link: `<svg ${SVG_BASE}><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
 };

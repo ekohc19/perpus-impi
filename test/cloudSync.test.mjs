@@ -14,6 +14,14 @@ import {
   sanitizeHighlightForCloud,
   sanitizeBookmarkForCloud,
 } from '../src/lib/cloudSync.js';
+import {
+  GDRIVE_CLIENT_ID,
+  escapeDriveQueryStr,
+  isSupportedBookFile,
+  guessBookMimeType,
+  getFileExtBadge,
+  formatFileSize,
+} from '../src/lib/gdriveClient.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -54,7 +62,7 @@ assert.equal(safePrefs.fontSize, 24, 'fontSize harus dibatasi maksimal 24');
 assert.equal('googleBooksApiKey' in safePrefs, false);
 assert.equal('syncCode' in safePrefs, false);
 
-// 4. Sanitasi Book termasuk penjagaan batas 720 KB (chaptersOmitted)
+// 4. Sanitasi Book termasuk penjagaan batas 720 KB (chaptersOmitted) & opsional driveFileId
 const normalBook = sanitizeBookForCloud(
   {
     id: 'starter-panduan-impi',
@@ -73,6 +81,21 @@ assert.equal(normalBook.deleted, false);
 assert.equal(normalBook.chaptersOmitted, false);
 assert.equal(normalBook.chapters.length, 1);
 assert.equal(normalBook.lastReadAt, null);
+assert.equal('driveFileId' in normalBook, false, 'driveFileId hanya disertakan jika terisi');
+
+const driveLinkedBook = sanitizeBookForCloud(
+  {
+    id: 'local-pdf-1',
+    title: 'Filosofi Teras',
+    format: 'pdf',
+    shelf: 'reading',
+    driveFileId: '1AbCdEfGhIjKlMnOpQrStUvWxYz',
+    driveFileName: 'Filosofi Teras.pdf',
+  },
+  'dev-test123'
+);
+assert.equal(driveLinkedBook.driveFileId, '1AbCdEfGhIjKlMnOpQrStUvWxYz');
+assert.equal(driveLinkedBook.driveFileName, 'Filosofi Teras.pdf');
 
 const hugeBook = sanitizeBookForCloud(
   {
@@ -103,23 +126,39 @@ const safeBm = sanitizeBookmarkForCloud(
 assert.equal(safeBm.chapterIndex, 2);
 assert.equal(safeBm.deleted, false);
 
-// 6. Verifikasi semua file precache di sw.js ada di disk
+// 6. Helper Google Drive client
+assert.ok(GDRIVE_CLIENT_ID.endsWith('.apps.googleusercontent.com'));
+assert.equal(escapeDriveQueryStr("L'Étranger\\1"), "L\\'Étranger\\\\1");
+assert.equal(isSupportedBookFile('Laut Bercerita.epub', 'application/epub+zip'), true);
+assert.equal(isSupportedBookFile('Ringkasan.pdf', 'application/pdf'), true);
+assert.equal(isSupportedBookFile('Catatan.md', 'text/plain'), true);
+assert.equal(isSupportedBookFile('Laporan', 'application/vnd.google-apps.document'), false);
+assert.equal(guessBookMimeType('novel.epub'), 'application/epub+zip');
+assert.equal(getFileExtBadge('novel.pdf', 'application/pdf'), 'PDF');
+assert.equal(formatFileSize(2 * 1024 * 1024), '2.0 MB');
+assert.equal(formatFileSize(450 * 1024), '450 KB');
+
+// 7. Verifikasi semua file precache di sw.js ada di disk
 const swText = fs.readFileSync(path.join(rootDir, 'sw.js'), 'utf8');
 const listMatch = swText.match(/APP_SHELL_FILES\s*=\s*\[([\s\S]*?)\];/);
 assert.ok(listMatch, 'APP_SHELL_FILES harus ditemukan di sw.js');
 const entries = [...listMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
 assert.ok(entries.includes('./src/lib/cloudSync.js'), 'sw.js harus men-cache cloudSync.js');
+assert.ok(entries.includes('./src/lib/gdriveClient.js'), 'sw.js harus men-cache gdriveClient.js');
+assert.ok(entries.includes('./src/ui/gdriveModal.js'), 'sw.js harus men-cache gdriveModal.js');
 for (const entry of entries) {
   if (entry === './') continue;
   const fullPath = path.join(rootDir, entry.replace(/^\.\//, ''));
   assert.ok(fs.existsSync(fullPath), `Aset sw.js tidak ditemukan: ${entry}`);
 }
 
-// 7. Verifikasi firestore.rules ada dan menggunakan rules_version = '2'
+// 8. Verifikasi firestore.rules ada dan mengizinkan driveFileId & driveFileName
 const rulesPath = path.join(rootDir, 'firestore.rules');
 assert.ok(fs.existsSync(rulesPath), 'firestore.rules harus tersedia di root repo');
 const rulesText = fs.readFileSync(rulesPath, 'utf8');
 assert.ok(rulesText.includes("rules_version = '2';"));
 assert.ok(rulesText.includes('allow list: if false;'));
+assert.ok(rulesText.includes("'driveFileId'"));
+assert.ok(rulesText.includes("'driveFileName'"));
 
-console.log('✓ Semua uji otomatis cloudSync.js, precache sw.js, dan firestore.rules lulus!');
+console.log('✓ Semua uji otomatis cloudSync.js, gdriveClient.js, precache sw.js, dan firestore.rules lulus!');

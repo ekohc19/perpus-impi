@@ -4,6 +4,7 @@
 import {
   initLibrary,
   getAllBooks,
+  getBookFile,
   saveBook,
   deleteBook,
   getHighlights,
@@ -33,6 +34,12 @@ import {
   pushBookmarkDeleted,
   schedulePushPrefs,
 } from './lib/cloudSync.js';
+import {
+  getDriveState,
+  disconnectGoogleDrive,
+  downloadDriveBookFile,
+  uploadBookFileToDrive,
+} from './lib/gdriveClient.js';
 import { importLocalFile } from './lib/fileImporter.js';
 import {
   getSavedFolderHandle,
@@ -45,6 +52,7 @@ import {
 import { fetchWikisourceFullBook, importGutenbergBook } from './lib/catalogApi.js';
 import { PAID_SERVICES, getServiceById } from './data/providers.js';
 import { ICONS, escapeHtml } from './ui/icons.js';
+import { openGoogleDriveModal } from './ui/gdriveModal.js';
 import { renderLibraryView } from './ui/libraryView.js';
 import { renderExploreView } from './ui/exploreView.js';
 import { renderHubView } from './ui/hubView.js';
@@ -133,6 +141,7 @@ const reader = new ReaderController(readerOverlayEl, {
   onBookmarkDeleted: (id, deletedAt) => {
     pushBookmarkDeleted(id, deletedAt);
   },
+  onDownloadFromDrive: (book) => downloadSyncedBookFromDrive(book),
   onClose: async () => {
     await refreshData();
     renderCurrentView();
@@ -282,6 +291,7 @@ async function importDeduplicatedBatch(newFileItems, sourceLabel = 'Folder Buku'
       const { book, binaryBlob } = await importLocalFile(file);
       const saved = await saveBook(book, binaryBlob);
       pushBook(saved);
+      maybeAutoBackupFileToDrive(file, saved);
       nextSigs.push(sig);
       importedCount++;
       lastBook = saved;
@@ -395,6 +405,7 @@ function renderCurrentView() {
       },
       onOpenBook: (bookId) => openBookById(bookId),
       onManageBook: (bookId) => openBookManageModal(bookId),
+      onOpenGoogleDrive: () => launchGoogleDriveBrowser(),
       onTriggerUpload: () => bookFileInput.click(),
       onNavigate: (v) => setActiveNav(v),
       onAddExternalBook: () => openExternalBookModal('gramedia'),
@@ -638,12 +649,21 @@ function openBookManageModal(bookId) {
             </a>
           ` : ''}
           <button class="btn btn-secondary btn-sm" id="m-add-quote">${ICONS.feather} Catat Kutipan (${bookNotes.length})</button>
+          ${book.format === 'pdf' && !book.driveFileId
+            ? `<button class="btn btn-secondary btn-sm" id="m-upload-pdf-drive">${ICONS.drive} Simpan PDF ke Drive</button>`
+            : ''}
         </div>
         <div class="action-row">
           <button class="btn btn-secondary btn-sm" id="m-save-book">Simpan</button>
           <button class="btn btn-danger-ghost btn-sm" id="m-del-book">${ICONS.trash} Hapus</button>
         </div>
       </div>
+
+      ${book.driveFileId ? `
+        <div style="font-size:0.79rem; color:var(--ink-muted); display:flex; align-items:center; gap:0.4rem;">
+          ${ICONS.drive} <span>Tertaut ke Google Drive (${escapeHtml(book.driveFileName || book.title)}) — siap diunduh di HP / MacBook.</span>
+        </div>
+      ` : ''}
 
       ${isExt ? `
         <div style="padding-top:0.5rem;">
@@ -679,6 +699,33 @@ function openBookManageModal(bookId) {
   modalRootEl.querySelector('#m-add-quote')?.addEventListener('click', () => {
     closeModal();
     openAddQuoteModal(book);
+  });
+
+  modalRootEl.querySelector('#m-upload-pdf-drive')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Mengunggah ke Drive...';
+    try {
+      const fileRec = await getBookFile(book.id);
+      if (!fileRec?.blob) {
+        throw new Error('Berkas PDF tidak ditemukan di penyimpanan lokal perangkat ini.');
+      }
+      const pdfName = `${book.title.replace(/[\\/:*?"<>|]+/g, '').trim() || 'dokumen'}.pdf`;
+      const uploaded = await uploadBookFileToDrive(fileRec.blob, pdfName, 'application/pdf', { interactive: true });
+      if (uploaded?.id) {
+        book.driveFileId = uploaded.id;
+        book.driveFileName = uploaded.name || pdfName;
+        const savedBook = await saveBook(book);
+        pushBook(savedBook);
+        await refreshData();
+        showToast('PDF tersimpan ke folder "Perpus Impi" di Google Drive!');
+        openBookManageModal(book.id);
+      }
+    } catch (err) {
+      btn.disabled = false;
+      btn.innerHTML = `${ICONS.drive} Simpan PDF ke Drive`;
+      showToast(err.message || 'Gagal mengunggah PDF ke Google Drive.');
+    }
   });
 
   modalRootEl.querySelector('#m-save-book')?.addEventListener('click', async () => {
@@ -1195,18 +1242,172 @@ function renderSyncPanel(hostEl) {
   });
 }
 
+// ============================================================================
+// Integrasi Google Drive (Impor Buku, Unduh Buku Tersinkron, & Auto-Backup PDF/EPUB)
+// ============================================================================
+async function maybeAutoBackupFileToDrive(file, savedBook) {
+  const drive = getDriveState();
+  if (!drive.sessionActive || !drive.autoBackup || !file || !savedBook?.id || savedBook.driveFileId) {
+    return;
+  }
+  try {
+    const uploaded = await uploadBookFileToDrive(file, file.name, file.type, { interactive: false });
+    if (!uploaded?.id) return;
+    const latest = state.books.find((b) => b.id === savedBook.id) || savedBook;
+    const updated = await saveBook({
+      ...latest,
+      driveFileId: uploaded.id,
+      driveFileName: uploaded.name || file.name,
+    });
+    const idx = state.books.findIndex((b) => b.id === updated.id);
+    if (idx !== -1) state.books[idx] = updated;
+    pushBook(updated);
+    showToast(`"${updated.title}" juga tersimpan di Google Drive (folder Perpus Impi).`);
+  } catch {
+    // Non-fatal: buku tetap tersimpan aman secara lokal
+  }
+}
+
+async function downloadSyncedBookFromDrive(book) {
+  if (!book?.driveFileId) {
+    throw new Error('Buku ini belum memiliki tautan berkas di Google Drive.');
+  }
+  const fallbackName =
+    book.driveFileName || `${book.title || 'buku'}.${book.format === 'pdf' ? 'pdf' : 'epub'}`;
+  const file = await downloadDriveBookFile(book.driveFileId, fallbackName);
+  const { book: parsed, binaryBlob } = await importLocalFile(file);
+
+  const hydrated = {
+    ...book,
+    chapters: book.format === 'pdf' ? [] : parsed.chapters,
+    chaptersOmitted: false,
+    coverUrl: book.coverUrl || parsed.coverUrl || '',
+    driveFileId: book.driveFileId,
+    driveFileName: file.name || fallbackName,
+  };
+
+  const saved = await saveBook(hydrated, binaryBlob, { fromSync: true });
+  const idx = state.books.findIndex((b) => b.id === saved.id);
+  if (idx !== -1) state.books[idx] = saved;
+  else state.books.unshift(saved);
+  showToast(`"${saved.title}" selesai diunduh dari Google Drive!`);
+  return saved;
+}
+
+async function importBookFromDriveFile(fileObj) {
+  const existing = state.books.find((b) => b.driveFileId === fileObj.id);
+  if (existing) {
+    closeModal();
+    reader.open(existing);
+    return;
+  }
+
+  showToast(`Mengunduh "${fileObj.name}" dari Google Drive...`);
+  const file = await downloadDriveBookFile(fileObj.id, fileObj.name, fileObj.mimeType);
+  const { book, binaryBlob } = await importLocalFile(file);
+  book.driveFileId = fileObj.id;
+  book.driveFileName = fileObj.name;
+  book.sourceLabel = `${book.sourceLabel || 'Buku'} · Drive`;
+
+  const saved = await saveBook(book, binaryBlob);
+  pushBook(saved);
+  await refreshData();
+  closeModal();
+  setActiveNav('library');
+  showToast(`"${saved.title}" diimpor dari Google Drive!`);
+  reader.open(saved);
+}
+
+function launchGoogleDriveBrowser() {
+  openGoogleDriveModal(modalRootEl, {
+    getBooks: () => state.books,
+    getAutoBackup: () => state.prefs.gdriveAutoBackup !== false,
+    onToggleAutoBackup: (enabled) => {
+      state.prefs = savePrefs({ gdriveAutoBackup: enabled }, { fromSync: true });
+      showToast(
+        enabled
+          ? 'Auto-backup PDF/EPUB baru ke Google Drive aktif.'
+          : 'Auto-backup ke Google Drive dimatikan.'
+      );
+    },
+    onImportDriveFile: (fileObj) => importBookFromDriveFile(fileObj),
+    onOpenExistingBook: (bookId) => openBookById(bookId),
+    onDriveStateChanged: () => {
+      state.prefs = loadPrefs();
+    },
+    closeModal,
+    showToast,
+  });
+}
+
+function renderDrivePanel(hostEl) {
+  const drive = getDriveState();
+  const badgeClass = drive.sessionActive ? 'is-connected' : '';
+  const badgeText = drive.sessionActive
+    ? 'Sesi Aktif'
+    : drive.connected
+      ? 'Siap Disambungkan'
+      : 'Belum Terhubung';
+
+  hostEl.innerHTML = `
+    <div class="sync-card">
+      <div class="sync-card-head">
+        <h3 class="sync-card-title">${ICONS.drive} Google Drive Pribadi</h3>
+        <span class="sync-status-badge ${badgeClass}">${escapeHtml(badgeText)}</span>
+      </div>
+      <p class="field-hint" style="margin:0;">
+        ${drive.email
+          ? `Akun: <strong style="color:var(--ink);">${escapeHtml(drive.email)}</strong>. Impor EPUB/PDF langsung dari Google Drive &amp; bagikan file besar antara MacBook dan HP.`
+          : 'Ambil koleksi ebook (.epub, .pdf, .txt, .md) dari Google Drive kamu dan simpan otomatis file besar ke folder "Perpus Impi" di Drive.'}
+      </p>
+      <label class="gdrive-check-row">
+        <input type="checkbox" id="s-gd-autobackup" ${drive.autoBackup ? 'checked' : ''} />
+        <span>Simpan otomatis PDF &amp; EPUB yang diunggah ke folder <strong>"Perpus Impi"</strong> di Drive</span>
+      </label>
+      <div class="action-row">
+        <button type="button" class="btn btn-primary btn-sm" id="s-gd-open">
+          ${ICONS.drive} ${drive.sessionActive ? 'Buka Koleksi di Drive' : 'Hubungkan &amp; Buka Drive'}
+        </button>
+        ${drive.connected ? `
+          <button type="button" class="btn btn-danger-ghost btn-xs" id="s-gd-disconnect" style="margin-left:auto;">
+            Putuskan
+          </button>
+        ` : ''}
+      </div>
+    </div>
+  `;
+
+  hostEl.querySelector('#s-gd-autobackup')?.addEventListener('change', (e) => {
+    state.prefs = savePrefs({ gdriveAutoBackup: Boolean(e.target.checked) }, { fromSync: true });
+    showToast(e.target.checked ? 'Auto-backup ke Google Drive aktif.' : 'Auto-backup ke Google Drive dimatikan.');
+  });
+
+  hostEl.querySelector('#s-gd-open')?.addEventListener('click', () => {
+    launchGoogleDriveBrowser();
+  });
+
+  hostEl.querySelector('#s-gd-disconnect')?.addEventListener('click', () => {
+    if (!window.confirm('Putuskan koneksi Google Drive dari Perpus Impi?')) return;
+    disconnectGoogleDrive();
+    state.prefs = loadPrefs();
+    renderDrivePanel(hostEl);
+    showToast('Koneksi Google Drive diputuskan.');
+  });
+}
+
 function openSettingsModal() {
   showModal(`
     <div class="modal-head">
       <div>
         <h2 class="modal-title">Pengaturan, Sinkron &amp; Cadangan</h2>
-        <p style="margin:0.2rem 0 0; font-size:0.84rem; color:var(--ink-muted);">Perpus Impi bekerja 100% tanpa login. Aktifkan Sinkron Otomatis kapan saja untuk menyambungkan HP &amp; MacBook.</p>
+        <p style="margin:0.2rem 0 0; font-size:0.84rem; color:var(--ink-muted);">Perpus Impi bekerja 100% tanpa login. Aktifkan Sinkron Otomatis atau Google Drive kapan saja.</p>
       </div>
       <button class="btn btn-ghost btn-icon" data-close-modal aria-label="Tutup">${ICONS.close}</button>
     </div>
 
     <div class="form-stack">
       <div id="sync-panel-host"></div>
+      <div id="gdrive-panel-host"></div>
 
       <div style="padding-top:0.85rem; border-top:1px solid var(--border);">
         <span class="field-label">Suasana Warna Utama</span>
@@ -1254,6 +1455,8 @@ function openSettingsModal() {
 
   const syncHost = modalRootEl.querySelector('#sync-panel-host');
   if (syncHost) renderSyncPanel(syncHost);
+  const gdriveHost = modalRootEl.querySelector('#gdrive-panel-host');
+  if (gdriveHost) renderDrivePanel(gdriveHost);
 
   modalRootEl.querySelector('#s-install-pwa')?.addEventListener('click', () => triggerPwaInstall());
 
@@ -1330,6 +1533,7 @@ async function handleImportedFiles(fileList) {
       const { book, binaryBlob } = await importLocalFile(file);
       const saved = await saveBook(book, binaryBlob);
       pushBook(saved);
+      maybeAutoBackupFileToDrive(file, saved);
       nextSigs.push(fileSignature(file));
       lastImported = saved;
     } catch (err) {

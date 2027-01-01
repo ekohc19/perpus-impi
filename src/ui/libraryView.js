@@ -200,10 +200,13 @@ export function renderLibraryView(container, state, handlers) {
       <div>
         <h1 class="page-title">${getWarmGreeting()}</h1>
         <p class="page-lead">
-          ${books.length} buku tersimpan lokal di rak pribadimu · ${highlights.length} kutipan &amp; catatan · tanpa perlu login.
+          ${books.length} buku di rak pribadimu · ${highlights.length} kutipan &amp; catatan · tanpa login.
         </p>
       </div>
       <div class="action-row">
+        <button class="btn btn-secondary btn-sm" id="btn-library-gdrive">
+          ${ICONS.drive} Google Drive
+        </button>
         <button class="btn btn-secondary btn-sm" id="btn-add-external-book">
           ${ICONS.plus} Catat Buku Layanan Lain
         </button>
@@ -289,6 +292,7 @@ export function renderLibraryView(container, state, handlers) {
         <p>Unggah berkas EPUB/PDF milikmu, cari buku gratis di Jelajah, atau catat buku yang sedang kamu baca di layanan berbayar.</p>
         <div class="action-row" style="justify-content:center; margin-top:1rem;">
           <button class="btn btn-primary btn-sm" id="btn-empty-upload">${ICONS.upload} Unggah Buku</button>
+          <button class="btn btn-secondary btn-sm" id="btn-empty-gdrive">${ICONS.drive} Ambil dari Google Drive</button>
           <button class="btn btn-secondary btn-sm" id="btn-empty-explore">${ICONS.compass} Jelajah Katalog</button>
         </div>
       </div>
@@ -318,10 +322,11 @@ export function renderLibraryView(container, state, handlers) {
 
     <section class="drop-banner" aria-label="Area unggah buku pribadi">
       <div>
-        <h3 class="drop-banner-title">Punya file buku sendiri atau ebook bebas-DRM?</h3>
-        <p class="drop-banner-sub">Seret dan lepas file <strong>.epub, .pdf, .txt,</strong> atau <strong>.md</strong> ke layar ini kapan saja. Semuanya tersimpan aman di perangkatmu.</p>
+        <h3 class="drop-banner-title">Punya file buku sendiri atau koleksi di Google Drive?</h3>
+        <p class="drop-banner-sub">Seret dan lepas file <strong>.epub, .pdf, .txt,</strong> atau <strong>.md</strong> ke layar ini, atau ambil langsung dari folder Google Drive pribadimu.</p>
       </div>
       <div class="action-row">
+        <button class="btn btn-secondary btn-sm" id="btn-banner-gdrive">${ICONS.drive} Google Drive</button>
         <button class="btn btn-secondary btn-sm" id="btn-banner-upload">${ICONS.upload} Pilih File Buku</button>
       </div>
     </section>
@@ -369,6 +374,9 @@ export function renderLibraryView(container, state, handlers) {
     });
   });
 
+  container.querySelector('#btn-library-gdrive')?.addEventListener('click', handlers.onOpenGoogleDrive);
+  container.querySelector('#btn-banner-gdrive')?.addEventListener('click', handlers.onOpenGoogleDrive);
+  container.querySelector('#btn-empty-gdrive')?.addEventListener('click', handlers.onOpenGoogleDrive);
   container.querySelector('#btn-library-upload')?.addEventListener('click', handlers.onTriggerUpload);
   container.querySelector('#btn-banner-upload')?.addEventListener('click', handlers.onTriggerUpload);
   container.querySelector('#btn-empty-upload')?.addEventListener('click', handlers.onTriggerUpload);

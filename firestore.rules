@@ -58,6 +58,8 @@ rules_version = '2';
 //       - percent: number (optional, 0..100)
 //   - chapters: list (optional, max 250 items)
 //   - chaptersOmitted: bool (optional)
+//   - driveFileId: string (optional, <= 128 chars)
+//   - driveFileName: string (optional, <= 300 chars)
 //   - addedAt: string | null (optional, <= 40 chars when string)
 //   - lastReadAt: string | null (optional, <= 40 chars when string)
 //
@@ -261,6 +263,8 @@ service cloud.firestore {
                'progress',
                'chapters',
                'chaptersOmitted',
+               'driveFileId',
+               'driveFileName',
                'addedAt',
                'lastReadAt',
                'updatedAt',
@@ -305,6 +309,8 @@ service cloud.firestore {
              (!('chapters' in data) ||
               (data.chapters is list && data.chapters.size() <= 250)) &&
              isOptionalBool(data, 'chaptersOmitted') &&
+             isOptionalString(data, 'driveFileId', 128) &&
+             isOptionalString(data, 'driveFileName', 300) &&
              isOptionalNullableString(data, 'addedAt', 40) &&
              isOptionalNullableString(data, 'lastReadAt', 40);
     }

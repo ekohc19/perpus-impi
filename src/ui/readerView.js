@@ -25,6 +25,7 @@ export class ReaderController {
       onHighlightDeleted,
       onBookmarkSaved,
       onBookmarkDeleted,
+      onDownloadFromDrive,
       onClose,
       showToast,
     }
@@ -37,6 +38,7 @@ export class ReaderController {
     this.onHighlightDeleted = onHighlightDeleted || (() => {});
     this.onBookmarkSaved = onBookmarkSaved || (() => {});
     this.onBookmarkDeleted = onBookmarkDeleted || (() => {});
+    this.onDownloadFromDrive = onDownloadFromDrive || null;
     this.onClose = onClose;
     this.showToast = showToast;
 
@@ -172,7 +174,17 @@ export class ReaderController {
         <div class="pdf-frame-wrap">
           ${this.pdfObjectUrl
             ? `<iframe src="${this.pdfObjectUrl}" title="${escapeHtml(this.book.title)}" class="pdf-frame ${filterClass}" id="pdf-iframe"></iframe>`
-            : `<div class="empty-state" style="margin:2rem;"><h3>File PDF tidak ditemukan di perangkat ini</h3><p>File PDF berukuran besar disimpan lokal di browser. Jika kamu memulihkan cadangan JSON di perangkat baru, unggah ulang file PDF aslinya.</p></div>`
+            : `<div class="empty-state" style="margin:2rem;">
+                 <h3>File PDF belum tersimpan di perangkat ini</h3>
+                 <p>${this.book.driveFileId
+                   ? 'PDF ini tersimpan di Google Drive pribadimu. Ketuk tombol di bawah untuk mengunduhnya langsung ke perangkat ini dan melanjutkan bacaanmu.'
+                   : 'File PDF berukuran besar disimpan lokal di browser. Unggah ulang berkas PDF aslinya atau impor lewat Google Drive untuk membacanya di perangkat ini.'}</p>
+                 ${this.book.driveFileId && this.onDownloadFromDrive
+                   ? `<div class="action-row" style="justify-content:center; margin-top:1rem;">
+                        <button type="button" class="btn btn-primary btn-sm" id="reader-drive-download-pdf">${ICONS.drive} Unduh &amp; Buka dari Google Drive</button>
+                      </div>`
+                   : ''}
+               </div>`
           }
         </div>
       </div>
@@ -183,6 +195,23 @@ export class ReaderController {
     this.overlay.querySelector('#reader-back').addEventListener('click', () => this.close());
     this.overlay.querySelector('#reader-btn-appearance').addEventListener('click', () => this._togglePopover('appearance'));
     this.overlay.querySelector('#reader-btn-notes').addEventListener('click', () => this._togglePopover('notes'));
+
+    this.overlay.querySelector('#reader-drive-download-pdf')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'Mengunduh PDF dari Google Drive...';
+      try {
+        const refreshed = await this.onDownloadFromDrive(this.book);
+        if (refreshed) {
+          this.book = structuredClone(refreshed);
+          await this._renderPdfReader();
+        }
+      } catch (err) {
+        btn.disabled = false;
+        btn.innerHTML = `${ICONS.drive} Unduh &amp; Buka dari Google Drive`;
+        this.showToast(err.message || 'Gagal mengunduh PDF dari Google Drive.');
+      }
+    });
 
     this.overlay.querySelector('#pdf-toggle-warm').addEventListener('click', () => {
       const next = !this.getPrefs().pdfWarmFilter;
@@ -214,15 +243,20 @@ export class ReaderController {
   _renderTextReader(restoreScroll = false) {
     const prefs = this.getPrefs();
     const chapters = this.book.chapters || [];
+    const needsDriveEpub = chapters.length === 0 && Boolean(this.book.chaptersOmitted);
     const current =
       chapters[this.chapterIndex] ||
-      (this.book.chaptersOmitted
+      (needsDriveEpub
         ? {
             title: this.book.title,
             html: `
               <h2>${escapeHtml(this.book.title)}</h2>
-              <p>Buku ini disinkronkan dari perangkat lainmu, tetapi ukuran naskah EPUB-nya melebihi batas dokumen cloud (&gt;700 KB) sehingga hanya <strong>progres baca (${Math.round(this.book.progress?.percent || 0)}%), rak, sorotan, dan penanda</strong> yang disinkronkan otomatis.</p>
-              <p>Untuk membaca isi halamannya langsung di perangkat ini, unggah berkas EPUB aslinya lewat tombol <strong>Unggah</strong> — seluruh catatan dan progres bacamu tetap tersimpan.</p>
+              <p>Buku ini disinkronkan dari perangkat lainmu dengan <strong>progres baca ${Math.round(this.book.progress?.percent || 0)}%</strong> beserta seluruh sorotan dan penandanya.</p>
+              ${this.book.driveFileId && this.onDownloadFromDrive
+                ? `<p>Berkas EPUB lengkapnya tersedia di Google Drive pribadimu. Ketuk tombol di bawah untuk mengunduh isi bab ke perangkat ini dan langsung lanjut membaca di posisi terakhir:</p>
+                   <p><button type="button" class="btn btn-primary" id="reader-drive-download-epub">${ICONS.drive} Unduh Naskah EPUB dari Google Drive</button></p>`
+                : `<p>Karena ukuran naskah EPUB-nya melebihi batas dokumen cloud (&gt;700 KB), unggah berkas EPUB aslinya lewat tombol <strong>Unggah</strong> atau <strong>Google Drive</strong> untuk membaca isi halamannya langsung di perangkat ini.</p>`
+              }
             `,
           }
         : { title: this.book.title, html: '<p>Isi buku kosong.</p>' });
@@ -291,6 +325,26 @@ export class ReaderController {
     this.overlay.querySelector('#reader-btn-notes').addEventListener('click', () => this._togglePopover('notes'));
     this.overlay.querySelector('#reader-btn-bookmark').addEventListener('click', () => this._toggleBookmark());
     this.overlay.querySelector('#reader-btn-zen').addEventListener('click', () => this._toggleZen(!this.zenMode));
+
+    this.overlay.querySelector('#reader-drive-download-epub')?.addEventListener('click', async (e) => {
+      if (!this.onDownloadFromDrive) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'Mengunduh EPUB dari Google Drive...';
+      try {
+        const refreshed = await this.onDownloadFromDrive(this.book);
+        if (refreshed) {
+          this.book = structuredClone(refreshed);
+          const total = Math.max(1, this.book.chapters?.length || 1);
+          this.chapterIndex = Math.max(0, Math.min(this.book.progress?.chapterIndex || 0, total - 1));
+          this._renderTextReader(true);
+        }
+      } catch (err) {
+        btn.disabled = false;
+        btn.innerHTML = `${ICONS.drive} Unduh Naskah EPUB dari Google Drive`;
+        this.showToast(err.message || 'Gagal mengunduh EPUB dari Google Drive.');
+      }
+    });
 
     this.overlay.querySelector('#reader-prev-ch').addEventListener('click', () => {
       if (this.chapterIndex > 0) this._goToChapter(this.chapterIndex - 1);
