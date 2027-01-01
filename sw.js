@@ -1,6 +1,6 @@
 // Service Worker Perpus Impi — Mode Offline Penuh & Pembaruan Otomatis
 
-const CACHE_NAME = 'perpus-impi-v6';
+const CACHE_NAME = 'perpus-impi-v7';
 
 const APP_SHELL_FILES = [
   './',

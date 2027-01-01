@@ -472,44 +472,122 @@ async function translateViaMyMemory(text, sourceLang, targetLang, signal) {
   };
 }
 
-async function translateViaGemini(text, sourceLang, targetLang, apiKey, scope, signal) {
-  if (!apiKey) return null;
-  const targetName = targetLang === 'en' ? 'English' : 'Bahasa Indonesia';
-  const srcHint = sourceLang === 'auto' ? 'the source language' : sourceLang === 'id' ? 'Indonesian' : 'English';
-  const prompt =
-    scope === 'word'
-      ? `Terjemahkan kata atau frasa berikut dari ${srcHint} ke ${targetName} secara ringkas dan akurat untuk pembaca buku. Berikan arti utama di baris pertama, lalu jika relevan 1 baris singkat nuansa/sinonim. Tanpa pembuka atau markdown berlebihan:\n\n${text}`
-      : `Terjemahkan teks buku berikut dari ${srcHint} ke ${targetName} dengan gaya bahasa yang mengalir alami, hangat, dan setia pada makna aslinya. Kembalikan HANYA hasil terjemahan tanpa komentar tambahan:\n\n${text}`;
+export const GEMINI_TRANSLATION_MODEL = 'gemini-3.5-flash-lite';
+export const GEMINI_FALLBACK_MODEL = 'gemini-helium';
+export const GEMINI_INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1/interactions';
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`;
+export function extractGeminiInteractionText(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  if (typeof payload.output_text === 'string' && payload.output_text.trim()) {
+    return payload.output_text.trim();
+  }
+  const steps = Array.isArray(payload.steps) ? payload.steps : [];
+  const textRuns = [];
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i];
+    if (step?.type !== 'model_output') {
+      if (textRuns.length > 0) break;
+      continue;
+    }
+    const items = Array.isArray(step.content) ? step.content : [];
+    const stepTexts = [];
+    for (const item of items) {
+      if (item?.type === 'text' && typeof item.text === 'string' && item.text.length > 0) {
+        stepTexts.push(item.text);
+      }
+    }
+    if (stepTexts.length > 0) {
+      textRuns.unshift(stepTexts.join(''));
+    }
+  }
+  return textRuns.join('\n').trim();
+}
+
+async function callGeminiInteraction({ model, systemInstruction, inputText, apiKey, signal }) {
   const res = await fetchWithTimeout(
-    endpoint,
+    GEMINI_INTERACTIONS_ENDPOINT,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
       signal,
       body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.2 },
+        model,
+        system_instruction: systemInstruction,
+        input: inputText,
+        store: false,
+        generation_config: {
+          thinking_level: 'minimal',
+        },
       }),
     },
-    10000
+    12000
   );
   if (!res.ok) {
-    throw new Error(`Gemini API HTTP ${res.status}`);
+    let detail = '';
+    try {
+      const errJson = await res.json();
+      detail = errJson?.error?.message || '';
+    } catch {
+      // Abaikan body non-JSON
+    }
+    const err = new Error(detail ? `Gemini API HTTP ${res.status}: ${detail}` : `Gemini API HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
   }
   const json = await res.json();
-  const out = json?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
+  if (json?.status === 'failed') {
+    const errMsg = json?.errors?.[0]?.message || 'Permintaan Gemini gagal diproses.';
+    throw new Error(errMsg);
+  }
+  const out = extractGeminiInteractionText(json);
   if (!out) {
     throw new Error('Respons Gemini kosong.');
   }
-  return {
-    text: out,
-    engine: 'gemini',
-    engineLabel: 'Gemini AI',
-    detectedLang: sourceLang === 'auto' ? detectLikelyLanguage(text) : sourceLang,
-    dictionary: [],
-  };
+  return out;
+}
+
+async function translateViaGemini(text, sourceLang, targetLang, apiKey, scope, signal) {
+  const cleanKey = String(apiKey || '').trim();
+  if (!cleanKey) return null;
+  const targetName = targetLang === 'en' ? 'English' : 'Bahasa Indonesia';
+  const srcHint = sourceLang === 'auto' ? 'the source language' : sourceLang === 'id' ? 'Indonesian' : 'English';
+  const systemInstruction =
+    scope === 'word'
+      ? `Kamu penerjemah buku yang ringkas dan akurat. Terjemahkan kata atau frasa dari ${srcHint} ke ${targetName}. Berikan arti utama di baris pertama, lalu jika relevan 1 baris singkat nuansa/sinonim. Tanpa pembuka atau markdown.`
+      : `Kamu penerjemah buku sastra & non-fiksi yang luwes. Terjemahkan teks dari ${srcHint} ke ${targetName} dengan gaya bahasa yang mengalir alami, hangat, dan setia pada makna aslinya. Kembalikan HANYA hasil terjemahan tanpa komentar tambahan.`;
+
+  const modelsToTry = [GEMINI_TRANSLATION_MODEL, GEMINI_FALLBACK_MODEL];
+  let lastError = null;
+  for (let i = 0; i < modelsToTry.length; i += 1) {
+    const model = modelsToTry[i];
+    try {
+      const out = await callGeminiInteraction({
+        model,
+        systemInstruction,
+        inputText: text,
+        apiKey: cleanKey,
+        signal,
+      });
+      return {
+        text: out,
+        engine: 'gemini',
+        engineLabel: 'Gemini AI',
+        detectedLang: sourceLang === 'auto' ? detectLikelyLanguage(text) : sourceLang,
+        dictionary: [],
+      };
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      lastError = err;
+      const retryable = err?.status === 404 || err?.status === 429 || (err?.status >= 500 && err?.status < 600);
+      if (!retryable || i === modelsToTry.length - 1) {
+        throw err;
+      }
+    }
+  }
+  throw lastError || new Error('Gemini AI gagal merespons.');
 }
 
 export function parseDirection(direction = 'en-id') {

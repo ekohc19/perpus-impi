@@ -11,6 +11,10 @@ import {
   parseDirection,
   translateText,
   clearTranslationCache,
+  GEMINI_TRANSLATION_MODEL,
+  GEMINI_FALLBACK_MODEL,
+  GEMINI_INTERACTIONS_ENDPOINT,
+  extractGeminiInteractionText,
 } from '../src/lib/translator.js';
 import {
   PDFJS_VERSION,
@@ -177,6 +181,82 @@ try {
   globalThis.fetch = prevFetch2;
   if (prevTranslator === undefined) delete globalThis.Translator;
   else globalThis.Translator = prevTranslator;
+  await clearTranslationCache();
+}
+
+// 9. Uji parser respons Interactions API v1 (steps -> model_output) & model terbaru
+assert.equal(GEMINI_TRANSLATION_MODEL, 'gemini-3.5-flash-lite');
+assert.equal(GEMINI_FALLBACK_MODEL, 'gemini-helium');
+assert.equal(GEMINI_INTERACTIONS_ENDPOINT, 'https://generativelanguage.googleapis.com/v1/interactions');
+assert.equal(
+  extractGeminiInteractionText({
+    status: 'completed',
+    steps: [
+      { type: 'thought', signature: 'sig123', summary: 'thinking...' },
+      {
+        type: 'model_output',
+        content: [
+          { type: 'text', text: 'Ketahanan ' },
+          { type: 'text', text: 'batin yang tenang.' },
+        ],
+      },
+    ],
+  }),
+  'Ketahanan batin yang tenang.'
+);
+
+// 10. Uji pemanggilan Gemini Interactions API v1 (x-goog-api-key header, tanpa key di URL, store:false, fallback gemini-helium saat 429)
+await clearTranslationCache();
+const prevFetch3 = globalThis.fetch;
+const geminiCalls = [];
+globalThis.fetch = async (url, init) => {
+  const u = String(url);
+  assert.equal(u, GEMINI_INTERACTIONS_ENDPOINT, 'Harus memanggil endpoint v1/interactions tanpa query key');
+  assert.equal(u.includes('AIza-TEST'), false, 'API key tidak boleh dikirim lewat URL');
+  assert.equal(init?.headers?.['x-goog-api-key'], 'AIza-TEST-KEY');
+  const body = JSON.parse(init.body);
+  assert.equal(body.store, false, 'Interaksi buku pribadi tidak boleh disimpan di server');
+  assert.equal('temperature' in (body.generation_config || {}), false, 'Parameter temperature lama tidak boleh dikirim');
+  assert.equal(body.generation_config?.thinking_level, 'minimal');
+  geminiCalls.push(body.model);
+
+  if (body.model === GEMINI_TRANSLATION_MODEL) {
+    return {
+      ok: false,
+      status: 429,
+      async json() {
+        return { error: { message: 'Rate limit exceeded' } };
+      },
+    };
+  }
+  return {
+    ok: true,
+    async json() {
+      return {
+        id: 'int_test_1',
+        status: 'completed',
+        steps: [
+          {
+            type: 'model_output',
+            content: [{ type: 'text', text: 'Keberanian yang tenang mengubah arah hidup.' }],
+          },
+        ],
+      };
+    },
+  };
+};
+try {
+  const gRes = await translateText('Quiet courage changes the direction of life.', {
+    sourceLang: 'en',
+    targetLang: 'id',
+    enginePref: 'gemini',
+    geminiApiKey: 'AIza-TEST-KEY',
+  });
+  assert.deepEqual(geminiCalls, ['gemini-3.5-flash-lite', 'gemini-helium']);
+  assert.equal(gRes.engine, 'gemini');
+  assert.equal(gRes.text, 'Keberanian yang tenang mengubah arah hidup.');
+} finally {
+  globalThis.fetch = prevFetch3;
   await clearTranslationCache();
 }
 

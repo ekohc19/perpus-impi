@@ -1574,7 +1574,9 @@ function openSettingsModal() {
         <div style="margin-bottom:0.65rem;">
           <label class="field-label" for="s-gemini-key">Gemini API Key (Opsional · Gaya Bahasa Sastra)</label>
           <input type="password" id="s-gemini-key" class="input" value="${escapeHtml(state.prefs.geminiApiKey || '')}" placeholder="Opsional — tempel Gemini API key untuk terjemahan buku yang lebih luwes" />
-          <p class="field-hint">Disimpan hanya di perangkat ini (tidak ikut disinkronkan ke cloud atau cadangan JSON).</p>
+          <p class="field-hint">
+            Gratis di <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:underline;">Google AI Studio ↗</a> (memakai model <code>gemini-3.5-flash-lite</code>). Disimpan hanya di perangkat ini (tidak ikut sinkron cloud atau cadangan JSON).
+          </p>
         </div>
         <div class="action-row" style="justify-content:space-between;">
           <select id="s-tr-dir" class="select" style="max-width:230px;">
@@ -1646,9 +1648,12 @@ function openSettingsModal() {
     });
   });
 
+  let explicitEngineChoice = null;
+  const hadGeminiKey = Boolean(state.prefs.geminiApiKey);
   modalRootEl.querySelectorAll('[data-s-tr-engine]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const eng = btn.dataset.sTrEngine;
+      explicitEngineChoice = eng;
       updatePrefs({ translationEngine: eng });
       modalRootEl.querySelectorAll('[data-s-tr-engine]').forEach((b) => {
         b.classList.toggle('is-active', b.dataset.sTrEngine === eng);
@@ -1676,13 +1681,23 @@ function openSettingsModal() {
     const key = modalRootEl.querySelector('#s-gbooks-key').value.trim();
     const geminiKey = modalRootEl.querySelector('#s-gemini-key')?.value.trim() || '';
     const trDir = modalRootEl.querySelector('#s-tr-dir')?.value || 'en-id';
-    updatePrefs({
+    const nextPrefs = {
       googleBooksApiKey: key,
       geminiApiKey: geminiKey,
       translationDirection: trDir,
-    });
+    };
+    if (!hadGeminiKey && geminiKey && explicitEngineChoice !== 'auto') {
+      nextPrefs.translationEngine = 'gemini';
+    } else if (!geminiKey && state.prefs.translationEngine === 'gemini') {
+      nextPrefs.translationEngine = 'auto';
+    }
+    updatePrefs(nextPrefs);
     closeModal();
-    showToast('Pengaturan disimpan.');
+    showToast(
+      nextPrefs.translationEngine === 'gemini' && !hadGeminiKey
+        ? 'Pengaturan disimpan. Penerjemah Gemini AI diaktifkan!'
+        : 'Pengaturan disimpan.'
+    );
   });
 }
 
